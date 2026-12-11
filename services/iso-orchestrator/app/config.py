@@ -8,10 +8,9 @@ from pydantic import BaseModel
 
 def _default_xsd_dir() -> str:
     """Resolve default XSD directory in container or repo workspace."""
-    candidates = [
-        Path("/app/resources"),
-        Path(__file__).resolve().parents[3] / ".agents" / "skills" / "iso20022-xsd-validator" / "resources",
-    ]
+    candidates = [Path("/app/resources")]
+    for parent in Path(__file__).resolve().parents:
+        candidates.append(parent / ".agents" / "skills" / "iso20022-xsd-validator" / "resources")
     for candidate in candidates:
         if candidate.exists():
             return str(candidate)
@@ -28,7 +27,7 @@ class Settings(BaseModel):
     token_vault_url: str = os.getenv("TOKEN_VAULT_URL", "https://token-vault-hsm:8443")
     token_vault_service_token: str = os.getenv(
         "TOKEN_VAULT_SERVICE_TOKEN",
-        os.getenv("ISO_ORCHESTRATOR_SERVICE_TOKEN", ""),
+        os.getenv("ISO_ORCHESTRATOR_SERVICE_TOKEN", os.getenv("ORCHESTRATOR_SERVICE_TOKEN", "")),
     )
     token_vault_verify_tls: bool = os.getenv("TOKEN_VAULT_VERIFY_TLS", "false").lower() in {
         "1",

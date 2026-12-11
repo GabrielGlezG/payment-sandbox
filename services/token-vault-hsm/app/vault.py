@@ -1,0 +1,125 @@
+"""Card Data Vault with field-level AES-GCM encryption and non-reversible tok_v1 tokens."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from typing import Optional
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from app.hsm import SimulatedHSM
+from app.security import validate_luhn
+
+
+class CardDataVault:
+    """Stores PAN encrypted at rest using DEKs managed by SimulatedHSM."""
+
+    def __init__(self, hsm: SimulatedHSM, token_hmac_key: bytes, db_path: str = ":memory:") -> None:
+        self._hsm = hsm
+        self._token_hmac_key = token_hmac_key
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS vault_records (
+                    token TEXT PRIMARY KEY,
+                    encrypted_pan TEXT NOT NULL,
+                    dek_id TEXT NOT NULL,
+                    last4 TEXT NOT NULL,
+                    exp_month TEXT,
+                    exp_year TEXT,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            self._conn.commit()
+
+    def _generate_token(self, pan: str) -> str:
+        digest = hmac.new(self._token_hmac_key, pan.encode("ascii"), hashlib.sha256).hexdigest()
+        return f"tok_v1_{digest[:24]}"
+
+    def tokenize(
+        self,
+        pan: str,
+        exp_month: Optional[str] = None,
+        exp_year: Optional[str] = None,
+    ) -> dict:
+        clean_pan = pan.strip()
+        if not validate_luhn(clean_pan):
+            raise ValueError("Invalid PAN (Luhn check or length failed)")
+
+        token = self._generate_token(clean_pan)
+        dek_id, dek_bytes = self._hsm.get_dek()
+        nonce = os.urandom(12)
+        ciphertext = AESGCM(dek_bytes).encrypt(
+            nonce,
+            clean_pan.encode("ascii"),
+            token.encode("ascii"),
+        )
+        encrypted_pan_hex = (nonce + ciphertext).hex()
+        last4 = clean_pan[-4:]
+        created_at = datetime.now(timezone.utc).isoformat()
+
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO vault_records (token, encrypted_pan, dek_id, last4, exp_month, exp_year, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(token) DO UPDATE SET
+                    encrypted_pan = excluded.encrypted_pan,
+                    dek_id = excluded.dek_id,
+                    exp_month = COALESCE(excluded.exp_month, vault_records.exp_month),
+                    exp_year = COALESCE(excluded.exp_year, vault_records.exp_year)
+                """,
+                (token, encrypted_pan_hex, dek_id, last4, exp_month, exp_year, created_at),
+            )
+            self._conn.commit()
+
+        return {
+            "token": token,
+            "last4": last4,
+            "exp_month": exp_month,
+            "exp_year": exp_year,
+        }
+
+    def detokenize(self, token: str) -> dict:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT token, encrypted_pan, dek_id, last4, exp_month, exp_year
+                FROM vault_records
+                WHERE token = ?
+                """,
+                (token,),
+            ).fetchone()
+
+        if row is None:
+            raise KeyError("Token not found")
+
+        _, encrypted_pan_hex, dek_id, last4, exp_month, exp_year = row
+        _, dek_bytes = self._hsm.get_dek(dek_id)
+        raw = bytes.fromhex(encrypted_pan_hex)
+        nonce, ciphertext = raw[:12], raw[12:]
+        pan = AESGCM(dek_bytes).decrypt(nonce, ciphertext, token.encode("ascii")).decode("ascii")
+
+        return {
+            "token": token,
+            "pan": pan,
+            "last4": last4,
+            "exp_month": exp_month,
+            "exp_year": exp_year,
+        }
+
+    def count_records(self) -> int:
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) FROM vault_records").fetchone()
+            return int(row[0]) if row else 0

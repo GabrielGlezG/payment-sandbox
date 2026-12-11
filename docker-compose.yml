@@ -1,0 +1,113 @@
+services:
+  mini-siem:
+    build:
+      context: ./services/mini-siem
+    container_name: mini-siem
+    ports:
+      - "8004:8004"
+    environment:
+      SIEM_EVENTS_PATH: /data/siem_events.jsonl
+      SIEM_ALERTS_PATH: /data/siem_alerts.jsonl
+    volumes:
+      - siem_data:/data
+    networks:
+      - out_of_scope_net
+      - siem_ingest_net
+    restart: unless-stopped
+
+  token-vault-hsm:
+    build:
+      context: ./services/token-vault-hsm
+    container_name: token-vault-hsm
+    ports:
+      - "8443:8443"
+    environment:
+      HSM_KEK_HEX: ${HSM_KEK_HEX}
+      TOKEN_HMAC_SECRET: ${TOKEN_HMAC_SECRET}
+      VAULT_ADMIN_PASSWORD: ${VAULT_ADMIN_PASSWORD}
+      VAULT_ADMIN_TOTP_SECRET: ${VAULT_ADMIN_TOTP_SECRET}
+      ORCHESTRATOR_SERVICE_TOKEN: ${ORCHESTRATOR_SERVICE_TOKEN}
+      MINI_SIEM_URL: http://mini-siem:8004
+    depends_on:
+      - mini-siem
+    networks:
+      - out_of_scope_net
+      - cde_net
+      - siem_ingest_net
+    restart: unless-stopped
+
+  issuer-simulator:
+    build:
+      context: ./services/issuer-simulator
+    container_name: issuer-simulator
+    ports:
+      - "8583:8583"
+      - "8003:8003"
+    environment:
+      TOKEN_VAULT_URL: https://token-vault-hsm:8443
+      ORCHESTRATOR_SERVICE_TOKEN: ${ORCHESTRATOR_SERVICE_TOKEN}
+      MINI_SIEM_URL: http://mini-siem:8004
+      ISSUER_DELAY_MS: ${ISSUER_DELAY_MS:-0}
+    depends_on:
+      - token-vault-hsm
+      - mini-siem
+    networks:
+      - cde_net
+      - siem_ingest_net
+    restart: unless-stopped
+
+  iso-orchestrator:
+    build:
+      context: ./services/iso-orchestrator
+    container_name: iso-orchestrator
+    ports:
+      - "8002:8002"
+    environment:
+      TOKEN_VAULT_URL: https://token-vault-hsm:8443
+      ORCHESTRATOR_SERVICE_TOKEN: ${ORCHESTRATOR_SERVICE_TOKEN}
+      ISSUER_TCP_HOST: issuer-simulator
+      ISSUER_TCP_PORT: "8583"
+      ISSUER_TIMEOUT_SECONDS: ${ISSUER_TIMEOUT_SECONDS:-2.0}
+      MINI_SIEM_URL: http://mini-siem:8004
+    depends_on:
+      - token-vault-hsm
+      - issuer-simulator
+      - mini-siem
+    networks:
+      - out_of_scope_net
+      - cde_net
+      - siem_ingest_net
+    restart: unless-stopped
+
+  merchant-app:
+    build:
+      context: ./services/merchant-app
+    container_name: merchant-app
+    ports:
+      - "8000:8000"
+    environment:
+      MERCHANT_DB_PATH: /data/merchant_orders.db
+      ISO_ORCHESTRATOR_URL: https://iso-orchestrator:8002
+      MINI_SIEM_URL: http://mini-siem:8004
+    volumes:
+      - merchant_data:/data
+    depends_on:
+      - iso-orchestrator
+      - mini-siem
+    networks:
+      - out_of_scope_net
+    restart: unless-stopped
+
+networks:
+  out_of_scope_net:
+    driver: bridge
+  cde_net:
+    driver: bridge
+    internal: true
+  siem_ingest_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  merchant_data:
+  siem_data:

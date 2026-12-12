@@ -85,7 +85,7 @@ class TokenVaultClient:
         async with httpx.AsyncClient(verify=self.verify, timeout=5.0) as client:
             resp = await client.post(
                 f"{self.base_url}/hsm/mac/verify",
-                json={"payload_hex": payload.hex(), "mac_hex": mac.hex()},
+                json={"payload_hex": payload.hex(), "mac": mac.hex(), "mac_hex": mac.hex()},
                 headers=self._headers(),
             )
         if resp.status_code != 200:
@@ -147,12 +147,12 @@ class SiemClient:
         details: dict[str, Any],
     ) -> None:
         payload = {
-            "timestamp_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "service": self.service_name,
+            "source_service": self.service_name,
             "event_type": event_type,
             "severity": severity,
-            "uetr": uetr,
-            "details": details,
+            "message": f"{event_type} (uetr={uetr})",
+            "payload": details,
+            "correlation_id": uetr,
         }
         try:
             async with httpx.AsyncClient(timeout=2.0) as client:

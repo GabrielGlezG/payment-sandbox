@@ -62,7 +62,8 @@ class MacSignRequest(BaseModel):
 class MacVerifyRequest(BaseModel):
     payload_hex: Optional[str] = None
     payload: Optional[str] = None
-    mac: str = Field(..., min_length=8, max_length=64)
+    mac: Optional[str] = Field(default=None, min_length=8, max_length=64)
+    mac_hex: Optional[str] = Field(default=None, min_length=8, max_length=64)
     mac_type: Literal["DE64", "DE128"] = "DE64"
 
 
@@ -103,11 +104,11 @@ def _emit_siem_event(siem_url: str, event_type: str, severity: str, detail: str)
         httpx.post(
             f"{siem_url.rstrip('/')}/events",
             json={
-                "source": "token-vault-hsm",
+                "source_service": "token-vault-hsm",
                 "event_type": event_type,
                 "severity": severity,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "detail": detail,
+                "message": detail,
+                "payload": {},
             },
             timeout=1.5,
         )
@@ -205,6 +206,7 @@ def create_app(config: Optional[VaultConfig] = None) -> FastAPI:
         mac_hex, key_id = hsm.sign_mac(data, mac_type=req.mac_type)
         return {
             "mac": mac_hex,
+            "mac_hex": mac_hex,
             "mac_type": req.mac_type,
             "key_id": key_id,
             "algorithm": "HMAC-SHA256-64",
@@ -213,7 +215,10 @@ def create_app(config: Optional[VaultConfig] = None) -> FastAPI:
     @app.post("/hsm/mac/verify")
     def hsm_mac_verify(req: MacVerifyRequest) -> dict:
         data = _extract_payload_bytes(req.payload_hex, req.payload)
-        valid = hsm.verify_mac(data, req.mac, mac_type=req.mac_type)
+        mac_value = req.mac or req.mac_hex
+        if not mac_value:
+            raise HTTPException(status_code=422, detail="Either mac or mac_hex is required")
+        valid = hsm.verify_mac(data, mac_value, mac_type=req.mac_type)
         if not valid:
             _emit_siem_event(
                 cfg.siem_url,

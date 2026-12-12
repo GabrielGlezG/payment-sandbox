@@ -81,6 +81,7 @@ class HsmHttpMacClient:
                     f"{self._base_url}/hsm/mac/verify",
                     json={
                         "payload_hex": payload.hex().upper(),
+                        "mac": mac.hex().upper(),
                         "mac_hex": mac.hex().upper(),
                         "mti": mti,
                     },
@@ -110,15 +111,14 @@ class HttpSiemClient:
         details: dict[str, Any] | None = None,
     ) -> None:
         event_payload: dict[str, Any] = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "service": "issuer-simulator",
+            "source_service": "issuer-simulator",
             "event_type": event_type,
             "severity": severity,
             "message": message,
-            "details": details or {},
+            "payload": details or {},
         }
         if pci_requirement:
-            event_payload["pci_requirement"] = pci_requirement
+            event_payload["payload"]["pci_requirement"] = pci_requirement
 
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as client:

@@ -37,10 +37,27 @@ class VaultConfig:
 
     @classmethod
     def from_env(cls) -> "VaultConfig":
-        kek_bytes = _bytes_from_hex_env("VAULT_KEK_HEX", 32)
-        token_hmac_key = _bytes_from_hex_env("VAULT_TOKEN_HMAC_KEY_HEX", 32)
+        if os.getenv("VAULT_KEK_HEX", "").strip():
+            kek_bytes = _bytes_from_hex_env("VAULT_KEK_HEX", 32)
+        elif os.getenv("HSM_KEK_HEX", "").strip():
+            hsm_raw = os.getenv("HSM_KEK_HEX", "").strip()
+            try:
+                kek_bytes = _bytes_from_hex_env("HSM_KEK_HEX", 32)
+            except ValueError:
+                kek_bytes = hashlib.sha256(hsm_raw.encode("utf-8")).digest()
+        else:
+            kek_bytes = secrets.token_bytes(32)
+        if os.getenv("VAULT_TOKEN_HMAC_KEY_HEX", "").strip():
+            token_hmac_key = _bytes_from_hex_env("VAULT_TOKEN_HMAC_KEY_HEX", 32)
+        elif os.getenv("TOKEN_HMAC_SECRET", "").strip():
+            token_hmac_key = hashlib.sha256(os.getenv("TOKEN_HMAC_SECRET", "").strip().encode("utf-8")).digest()
+        else:
+            token_hmac_key = secrets.token_bytes(32)
 
-        detokenize_service_token = os.getenv("VAULT_DETOKENIZE_SERVICE_TOKEN", "").strip()
+        detokenize_service_token = (
+            os.getenv("VAULT_DETOKENIZE_SERVICE_TOKEN", "").strip()
+            or os.getenv("ORCHESTRATOR_SERVICE_TOKEN", "").strip()
+        )
         if not detokenize_service_token:
             detokenize_service_token = secrets.token_urlsafe(32)
 
@@ -62,7 +79,7 @@ class VaultConfig:
             admin_totp_secret_b32 = base64.b32encode(secrets.token_bytes(20)).decode("ascii")
 
         vault_db_path = os.getenv("VAULT_DB_PATH", ":memory:").strip() or ":memory:"
-        siem_url = os.getenv("VAULT_SIEM_URL", "").strip()
+        siem_url = (os.getenv("VAULT_SIEM_URL", "").strip() or os.getenv("MINI_SIEM_URL", "").strip())
 
         return cls(
             kek_bytes=kek_bytes,

@@ -39,7 +39,7 @@ def _tokenize_sample_card() -> tuple[str, str]:
     with httpx.Client(timeout=5.0, verify=False) as client:
         resp = client.post(
             f"{VAULT_URL}/tokenize",
-            json={"pan": pan, "exp_month": 12, "exp_year": 2030},
+            json={"pan": pan, "exp_month": "12", "exp_year": "2030"},
         )
     assert resp.status_code in (200, 201), f"Error tokenizando: {resp.text}"
     data = resp.json()
@@ -99,7 +99,7 @@ def test_fire_1_mac_de64_integrity_tampering() -> None:
     with httpx.Client(timeout=5.0, verify=False) as client:
         sign_resp = client.post(
             f"{VAULT_URL}/hsm/mac/sign",
-            json={"mti": "0200", "de4": "000000010000", "de11": "123456", "de37": "123456789012"},
+            json={"payload": "MTI=0200|DE4=000000010000|DE11=123456|DE37=123456789012"},
         )
         assert sign_resp.status_code == 200
         mac_hex = sign_resp.json()["mac"]
@@ -108,10 +108,7 @@ def test_fire_1_mac_de64_integrity_tampering() -> None:
         verify_resp = client.post(
             f"{VAULT_URL}/hsm/mac/verify",
             json={
-                "mti": "0200",
-                "de4": "000000010001",
-                "de11": "123456",
-                "de37": "123456789012",
+                "payload": "MTI=0200|DE4=000000010001|DE11=123456|DE37=123456789012",
                 "mac": mac_hex,
             },
         )

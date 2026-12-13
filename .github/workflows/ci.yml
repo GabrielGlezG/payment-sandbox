@@ -33,6 +33,12 @@ jobs:
           docker compose config -q
 
       - name: Run service unit tests
+        env:
+          VAULT_DB_PATH: /tmp/ci_vault.db
+          MERCHANT_DB_PATH: /tmp/ci_merchant.db
+          LEDGER_DB_PATH: /tmp/ci_orchestrator.db
+          SIEM_EVENTS_PATH: /tmp/ci_events.jsonl
+          SIEM_ALERTS_PATH: /tmp/ci_alerts.jsonl
         run: |
           for svc in token-vault-hsm issuer-simulator iso-orchestrator merchant-app mini-siem; do
             if [ -d "services/$svc/tests" ]; then

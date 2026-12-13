@@ -10,9 +10,33 @@ services:
       SIEM_ALERTS_PATH: /data/siem_alerts.jsonl
     volumes:
       - siem_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/health', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     networks:
       - out_of_scope_net
       - siem_ingest_net
+    restart: unless-stopped
+
+  issuer-db:
+    image: postgres:16-alpine
+    container_name: issuer-db
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-issuer_ledger}
+      POSTGRES_USER: ${POSTGRES_USER:-issuer_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ChangeMe_IssuerDbPass_1234!}
+    volumes:
+      - issuer_pg_data:/var/lib/postgresql/data
+      - ./services/issuer-simulator/migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-issuer_app} -d ${POSTGRES_DB:-issuer_ledger}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - cde_net
     restart: unless-stopped
 
   token-vault-hsm:
@@ -27,30 +51,68 @@ services:
       VAULT_ADMIN_PASSWORD: ${VAULT_ADMIN_PASSWORD}
       VAULT_ADMIN_TOTP_SECRET: ${VAULT_ADMIN_TOTP_SECRET}
       ORCHESTRATOR_SERVICE_TOKEN: ${ORCHESTRATOR_SERVICE_TOKEN}
+      VAULT_DB_PATH: /data/vault.db
+      EMBED_PARENT_ORIGIN: ${EMBED_PARENT_ORIGIN:-https://localhost:8445}
+      CSP_REPORT_URL: ${CSP_REPORT_URL:-http://localhost:8004/csp-reports}
       MINI_SIEM_URL: http://mini-siem:8004
+      VAULT_PUBLIC_PORT: "8443"
+      VAULT_CDE_MTLS_PORT: "8444"
+      VAULT_CDE_BIND_HOST: "172.28.0.10"
+    volumes:
+      - vault_data:/data
+      - ./certs/ca.crt:/certs/ca.crt:ro
+      - ./certs/token-vault-hsm.crt:/certs/token-vault-hsm.crt:ro
+      - ./certs/token-vault-hsm.key:/certs/token-vault-hsm.key:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import ssl, urllib.request; ctx=ssl.create_default_context(cafile='/certs/ca.crt'); urllib.request.urlopen('https://localhost:8443/health', context=ctx, timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     depends_on:
-      - mini-siem
+      mini-siem:
+        condition: service_started
     networks:
-      - out_of_scope_net
-      - cde_net
-      - siem_ingest_net
+      out_of_scope_net: {}
+      cde_net:
+        ipv4_address: 172.28.0.10
+      siem_ingest_net: {}
     restart: unless-stopped
 
   issuer-simulator:
     build:
       context: ./services/issuer-simulator
     container_name: issuer-simulator
-    ports:
-      - "8583:8583"
-      - "8003:8003"
     environment:
-      TOKEN_VAULT_URL: https://token-vault-hsm:8443
-      ORCHESTRATOR_SERVICE_TOKEN: ${ORCHESTRATOR_SERVICE_TOKEN}
+      HSM_BASE_URL: https://token-vault-hsm:8444
+      HSM_SERVICE_TOKEN: ${ORCHESTRATOR_SERVICE_TOKEN}
+      HSM_CA_CERT: /certs/ca.crt
+      HSM_CLIENT_CERT: /certs/issuer-simulator.crt
+      HSM_CLIENT_KEY: /certs/issuer-simulator.key
+      ISSUER_TLS_ENABLED: "true"
+      ISSUER_TLS_CERT: /certs/issuer-simulator.crt
+      ISSUER_TLS_KEY: /certs/issuer-simulator.key
+      ISSUER_TLS_CA: /certs/ca.crt
+      ISSUER_DB_URL: postgresql://${POSTGRES_USER:-issuer_app}:${POSTGRES_PASSWORD:-ChangeMe_IssuerDbPass_1234!}@issuer-db:5432/${POSTGRES_DB:-issuer_ledger}
       MINI_SIEM_URL: http://mini-siem:8004
       ISSUER_DELAY_MS: ${ISSUER_DELAY_MS:-0}
+    volumes:
+      - ./certs/ca.crt:/certs/ca.crt:ro
+      - ./certs/issuer-simulator.crt:/certs/issuer-simulator.crt:ro
+      - ./certs/issuer-simulator.key:/certs/issuer-simulator.key:ro
+    extra_hosts:
+      - "token-vault-hsm:172.28.0.10"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     depends_on:
-      - token-vault-hsm
-      - mini-siem
+      issuer-db:
+        condition: service_healthy
+      token-vault-hsm:
+        condition: service_started
+      mini-siem:
+        condition: service_started
     networks:
       - cde_net
       - siem_ingest_net
@@ -63,12 +125,32 @@ services:
     ports:
       - "8002:8002"
     environment:
-      TOKEN_VAULT_URL: https://token-vault-hsm:8443
+      TOKEN_VAULT_URL: https://token-vault-hsm:8444
       ORCHESTRATOR_SERVICE_TOKEN: ${ORCHESTRATOR_SERVICE_TOKEN}
-      ISSUER_TCP_HOST: issuer-simulator
-      ISSUER_TCP_PORT: "8583"
+      TOKEN_VAULT_CA_BUNDLE: /certs/ca.crt
+      CLIENT_CERT_FILE: /certs/iso-orchestrator.crt
+      CLIENT_KEY_FILE: /certs/iso-orchestrator.key
+      ISSUER_HOST: issuer-simulator
+      ISSUER_PORT: "8583"
+      ISSUER_TLS_ENABLED: "true"
       ISSUER_TIMEOUT_SECONDS: ${ISSUER_TIMEOUT_SECONDS:-2.0}
+      REQUIRE_XSD: ${REQUIRE_XSD:-true}
+      ISO20022_XSD_DIR: /app/resources
+      LEDGER_DB_PATH: /data/orchestrator.db
       MINI_SIEM_URL: http://mini-siem:8004
+    volumes:
+      - orchestrator_data:/data
+      - ./certs/ca.crt:/certs/ca.crt:ro
+      - ./certs/iso-orchestrator.crt:/certs/iso-orchestrator.crt:ro
+      - ./certs/iso-orchestrator.key:/certs/iso-orchestrator.key:ro
+      - ./.agents/skills/iso20022-xsd-validator/resources:/app/resources:ro
+    extra_hosts:
+      - "token-vault-hsm:172.28.0.10"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import ssl, urllib.request; ctx=ssl.create_default_context(cafile='/certs/ca.crt'); urllib.request.urlopen('https://localhost:8002/health', context=ctx, timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     depends_on:
       - token-vault-hsm
       - issuer-simulator
@@ -88,14 +170,110 @@ services:
     environment:
       MERCHANT_DB_PATH: /data/merchant_orders.db
       ISO_ORCHESTRATOR_URL: https://iso-orchestrator:8002
+      TLS_CA_BUNDLE: /certs/ca.crt
       MINI_SIEM_URL: http://mini-siem:8004
     volumes:
       - merchant_data:/data
+      - ./certs/ca.crt:/certs/ca.crt:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     depends_on:
       - iso-orchestrator
       - mini-siem
     networks:
       - out_of_scope_net
+    restart: unless-stopped
+
+  merchant-ui:
+    build:
+      context: ./services/merchant-ui
+    container_name: merchant-ui
+    environment:
+      VAULT_PUBLIC_ORIGIN: ${VAULT_PUBLIC_ORIGIN:-https://localhost:8443}
+      CSP_REPORT_URL: ${CSP_REPORT_URL:-http://localhost:8004/csp-reports}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      - merchant-app
+    networks:
+      - out_of_scope_net
+    restart: unless-stopped
+
+  waf:
+    build:
+      context: ./services/waf
+    container_name: waf
+    ports:
+      - "8445:8443"
+    environment:
+      PORT: "8443"
+      ALLOWED_METHODS: "GET HEAD POST OPTIONS DELETE"
+    volumes:
+      - ./certs/waf.crt:/certs/waf.crt:ro
+      - ./certs/waf.key:/certs/waf.key:ro
+      - waf_logs:/var/log/modsecurity
+    healthcheck:
+      test: ["CMD-SHELL", "curl -skf https://localhost:8443/ > /dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      - merchant-ui
+      - merchant-app
+    networks:
+      - out_of_scope_net
+      - siem_ingest_net
+    restart: unless-stopped
+
+  waf-shipper:
+    image: python:3.12-slim
+    container_name: waf-shipper
+    command: ["python", "/app/log_shipper.py"]
+    environment:
+      WAF_AUDIT_LOG: /var/log/modsecurity/audit.log
+      MINI_SIEM_WAF_URL: http://mini-siem:8004/waf-logs
+    volumes:
+      - ./services/waf/log_shipper.py:/app/log_shipper.py:ro
+      - waf_logs:/var/log/modsecurity:ro
+    depends_on:
+      - waf
+      - mini-siem
+    networks:
+      - siem_ingest_net
+    restart: unless-stopped
+
+  ops-dashboard:
+    build:
+      context: ./services/ops-dashboard
+    container_name: ops-dashboard
+    ports:
+      - "8090:8090"
+    environment:
+      OPS_ADMIN_USER: ${OPS_ADMIN_USER:-admin}
+      OPS_ADMIN_PASSWORD: ${OPS_ADMIN_PASSWORD:-${VAULT_ADMIN_PASSWORD}}
+      OPS_ADMIN_TOTP_SECRET: ${OPS_ADMIN_TOTP_SECRET:-${VAULT_ADMIN_TOTP_SECRET}}
+      OPS_SESSION_SECRET: ${OPS_SESSION_SECRET:-}
+      MINI_SIEM_URL: http://mini-siem:8004
+    volumes:
+      - ./certs/ca.crt:/certs/ca.crt:ro
+      - ./certs/ops-dashboard.crt:/certs/ops-dashboard.crt:ro
+      - ./certs/ops-dashboard.key:/certs/ops-dashboard.key:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import ssl, urllib.request; ctx=ssl.create_default_context(cafile='/certs/ca.crt'); urllib.request.urlopen('https://localhost:8090/health', context=ctx, timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    depends_on:
+      - mini-siem
+    networks:
+      - out_of_scope_net
+      - siem_ingest_net
     restart: unless-stopped
 
 networks:
@@ -104,6 +282,9 @@ networks:
   cde_net:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
   siem_ingest_net:
     driver: bridge
     internal: true
@@ -111,3 +292,7 @@ networks:
 volumes:
   merchant_data:
   siem_data:
+  vault_data:
+  issuer_pg_data:
+  orchestrator_data:
+  waf_logs:

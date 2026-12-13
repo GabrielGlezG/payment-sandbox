@@ -63,7 +63,34 @@ class CheckoutRequest(BaseModel):
     merchant_name: str = Field(default="Comercio Sandbox", min_length=1, max_length=70)
     town_name: str = Field(default="Santiago", min_length=1, max_length=35)
     country: str = Field(default="CL", min_length=2, max_length=2)
+    customer_id: str | None = Field(default=None, max_length=64)
+    token_type: str = Field(default="single_use", pattern=r"^(single_use|multi_use)$")
+    save_card: bool = False
+    brand: str = Field(default="TARJETA", max_length=24)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class SavedPaymentMethodIn(BaseModel):
+    """Non-sensitive card-on-file metadata (no PAN, no CVV)."""
+
+    token_id: str = Field(..., pattern=r"^tok_v1_[0-9a-fA-F]{24}$")
+    brand: str = Field(default="TARJETA", min_length=1, max_length=24)
+    last4: str = Field(..., pattern=r"^\d{4}$")
+    exp_month: int = Field(..., ge=1, le=12)
+    exp_year: int = Field(..., ge=2025, le=2045)
+
+
+class SavedPaymentMethodRecord(BaseModel):
+    """Persisted saved card record belonging to a customer_id."""
+
+    id: int | None = None
+    customer_id: str
+    token_id: str
+    brand: str
+    last4: str
+    exp_month: int
+    exp_year: int
+    created_at_utc: str
 
 
 class OrderRecord(BaseModel):
@@ -78,4 +105,6 @@ class OrderRecord(BaseModel):
     currency: str
     uetr: str
     status: str
+    customer_id: str | None = None
+    token_type: str = "single_use"
     created_at_utc: str

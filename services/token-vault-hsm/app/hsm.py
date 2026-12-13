@@ -11,6 +11,7 @@ from typing import Dict
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from app.key_store import KeyBlockStore
 from app.tr31 import TR31Error, TR31Header, unwrap_key_tr31, wrap_key_tr31
 
 
@@ -24,22 +25,37 @@ class KeySlot:
 class SimulatedHSM:
     """HSM simulator enforcing strict KEK/DEK/MAC/PIN key separation via TR-31 blocks."""
 
-    def __init__(self, kek_bytes: bytes) -> None:
+    def __init__(self, kek_bytes: bytes, db_path: str = ":memory:") -> None:
         if len(kek_bytes) not in (16, 24, 32):
             raise ValueError("KEK must be 128, 192, or 256 bits")
         self._kek = kek_bytes
         self._lock = threading.Lock()
         self._keys: Dict[str, KeySlot] = {}
         self._dek_counter = 1
+        self._store = KeyBlockStore(db_path)
 
-        # Provision initial separated working keys wrapped by KEK in TR-31 blocks
-        self._provision_key("dek-01", os.urandom(32), "D0", "A", "B", "01")
-        self._provision_key("mac-01", os.urandom(32), "M3", "H", "C", "01")
-        self._provision_key("pin-01", os.urandom(32), "P0", "A", "B", "01")
+        stored_blocks, active_by_usage = self._store.load_all()
+        if stored_blocks:
+            for key_id, block in stored_blocks.items():
+                header = TR31Header.parse(block[:16])
+                self._keys[key_id] = KeySlot(key_id=key_id, tr31_block=block, header=header)
+                if key_id.startswith("dek-"):
+                    try:
+                        self._dek_counter = max(self._dek_counter, int(key_id.split("-")[1]))
+                    except ValueError:
+                        pass
+            self.active_dek_id = active_by_usage.get("D0", next(k for k, v in self._keys.items() if v.header.key_usage == "D0"))
+            self.active_mac_id = active_by_usage.get("M3", next(k for k, v in self._keys.items() if v.header.key_usage == "M3"))
+            self.active_pin_id = active_by_usage.get("P0", next(k for k, v in self._keys.items() if v.header.key_usage == "P0"))
+        else:
+            # Provision initial separated working keys wrapped by KEK in TR-31 blocks
+            self._provision_key("dek-01", os.urandom(32), "D0", "A", "B", "01", is_active=True)
+            self._provision_key("mac-01", os.urandom(32), "M3", "H", "C", "01", is_active=True)
+            self._provision_key("pin-01", os.urandom(32), "P0", "A", "B", "01", is_active=True)
 
-        self.active_dek_id = "dek-01"
-        self.active_mac_id = "mac-01"
-        self.active_pin_id = "pin-01"
+            self.active_dek_id = "dek-01"
+            self.active_mac_id = "mac-01"
+            self.active_pin_id = "pin-01"
 
     def _provision_key(
         self,
@@ -49,6 +65,7 @@ class SimulatedHSM:
         algorithm: str,
         mode: str,
         version: str,
+        is_active: bool = False,
     ) -> KeySlot:
         block = wrap_key_tr31(
             kek=self._kek,
@@ -62,6 +79,7 @@ class SimulatedHSM:
         header = TR31Header.parse(block[:16])
         slot = KeySlot(key_id=key_id, tr31_block=block, header=header)
         self._keys[key_id] = slot
+        self._store.save_block(key_id, header, block, is_active=is_active)
         return slot
 
     def _unwrap(self, key_id: str, expected_usage: str) -> bytes:
@@ -81,7 +99,7 @@ class SimulatedHSM:
             self._dek_counter += 1
             version = f"{self._dek_counter % 100:02d}"
             new_id = f"dek-{self._dek_counter:02d}"
-            slot = self._provision_key(new_id, os.urandom(32), "D0", "A", "B", version)
+            slot = self._provision_key(new_id, os.urandom(32), "D0", "A", "B", version, is_active=True)
             self.active_dek_id = new_id
             return {
                 "key_id": new_id,
@@ -97,6 +115,7 @@ class SimulatedHSM:
         with self._lock:
             slot = KeySlot(key_id=key_id, tr31_block=tr31_block, header=header)
             self._keys[key_id] = slot
+            self._store.save_block(key_id, header, tr31_block, is_active=True)
             if header.key_usage == "D0":
                 self.active_dek_id = key_id
             elif header.key_usage == "M3":

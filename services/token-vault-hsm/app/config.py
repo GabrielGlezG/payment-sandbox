@@ -78,7 +78,7 @@ class VaultConfig:
         if not admin_totp_secret_b32:
             admin_totp_secret_b32 = base64.b32encode(secrets.token_bytes(20)).decode("ascii")
 
-        vault_db_path = os.getenv("VAULT_DB_PATH", ":memory:").strip() or ":memory:"
+        vault_db_path = os.getenv("VAULT_DB_PATH", "/data/vault.db").strip() or "/data/vault.db"
         siem_url = (os.getenv("VAULT_SIEM_URL", "").strip() or os.getenv("MINI_SIEM_URL", "").strip())
 
         return cls(

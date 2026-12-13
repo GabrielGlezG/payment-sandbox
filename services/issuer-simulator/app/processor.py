@@ -38,10 +38,12 @@ class IssuerProcessor:
         state: SimulatorState,
         mac_client: MacClient,
         siem_client: SiemClient,
+        ledger: Any | None = None,
     ) -> None:
         self._state = state
         self._mac_client = mac_client
         self._siem_client = siem_client
+        self._ledger = ledger
 
     async def process_frame(self, raw_frame: bytes) -> bytes:
         """Process a raw ISO 8583 request frame and return a raw ISO 8583 response frame."""
@@ -118,7 +120,27 @@ class IssuerProcessor:
             await asyncio.sleep(self._state.delay_ms / 1000.0)
 
         auth_id: str | None = None
+        de48_raw = str(msg.fields.get(48, ""))
+        uetr_val: str | None = None
+        for part in de48_raw.split("|"):
+            if part.startswith("UETR="):
+                uetr_val = part.split("=", 1)[1].strip()
+                break
         if msg.mti == "0200":
+            raw_amt = str(msg.fields.get(4, "0"))
+            amount_minor = int(raw_amt) if raw_amt.isdigit() else 0
+            ccy_code = str(msg.fields.get(49, "840"))
+            if self._ledger is not None:
+                resp_code, auth_id = await self._ledger.authorize_0200(
+                    stan=stan,
+                    rrn=rrn,
+                    pan_or_token=str(msg.fields.get(2, "")),
+                    amount_minor=amount_minor,
+                    currency_code=ccy_code,
+                    mac_verified=True,
+                    uetr=uetr_val,
+                )
+                return await self._build_and_sign_response(msg, response_code=resp_code, auth_id=auth_id)
             auth_id = f"{secrets.randbelow(900000) + 100000:06d}"
             self._state.authorized_transactions[(stan, rrn)] = {
                 "amount": msg.fields.get(4, ""),
@@ -127,6 +149,19 @@ class IssuerProcessor:
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
         elif msg.mti == "0420":
+            raw_amt = str(msg.fields.get(4, "0"))
+            amount_minor = int(raw_amt) if raw_amt.isdigit() else 0
+            ccy_code = str(msg.fields.get(49, "840"))
+            if self._ledger is not None:
+                resp_code = await self._ledger.reverse_0420(
+                    stan=stan,
+                    rrn=rrn,
+                    amount_minor=amount_minor,
+                    currency_code=ccy_code,
+                    mac_verified=True,
+                    uetr=uetr_val,
+                )
+                return await self._build_and_sign_response(msg, response_code=resp_code)
             self._state.reversed_transactions.add((stan, rrn))
 
         return await self._build_and_sign_response(msg, response_code="00", auth_id=auth_id)

@@ -47,7 +47,7 @@ logger = logging.getLogger("iso-orchestrator")
 
 app = FastAPI(title="ISO 20022 / ISO 8583 Orchestrator", version="1.0.0")
 
-_ledger = TransactionLedger()
+_ledger = TransactionLedger(os.getenv("LEDGER_DB_PATH", "/data/orchestrator.db"))
 _stan_lock = threading.Lock()
 _stan_counter = 100000
 
@@ -69,12 +69,7 @@ def get_siem_client(settings: Settings = Depends(get_settings)) -> SiemClient:
 
 
 def _next_stan() -> str:
-    global _stan_counter
-    with _stan_lock:
-        _stan_counter = (_stan_counter + 1) % 1000000
-        if _stan_counter == 0:
-            _stan_counter = 1
-        return f"{_stan_counter:06d}"
+    return _ledger.next_stan()
 
 
 def _generate_rrn(stan: str) -> str:
@@ -342,9 +337,35 @@ async def post_pacs008(
     siem_client: SiemClient = Depends(get_siem_client),
     ledger: TransactionLedger = Depends(get_ledger),
 ) -> Response:
-    return await _process_payment_message(
+    idem_key = (request.headers.get("Idempotency-Key") or "").strip()
+    if idem_key:
+        cached = ledger.get_idempotent(idem_key)
+        if cached is not None:
+            sc, ct, body = cached
+            return Response(content=body, status_code=sc, media_type=ct, headers={"X-Idempotent-Replay": "true"})
+    resp = await _process_payment_message(
         request, "pacs.008", settings, token_vault, issuer_client, siem_client, ledger
     )
+    if idem_key and resp.status_code in (200, 201, 202):
+        ledger.save_idempotent(idem_key, resp.status_code, resp.media_type or "application/xml", resp.body.decode("utf-8", errors="ignore"))
+    return resp
+
+
+@app.post("/tokens/revoke")
+async def proxy_revoke_token(
+    request: Request,
+    token_vault: TokenVaultClient = Depends(get_token_vault),
+) -> dict:
+    """Out-of-Scope safe revocation proxy: forwards to token-vault-hsm:8444 over mTLS."""
+    data = await request.json()
+    token = str(data.get("token", "")).strip()
+    customer_id = data.get("customer_id")
+    if not token.startswith("tok_v1_"):
+        raise HTTPException(status_code=422, detail="Invalid token format")
+    ok = await token_vault.revoke_token(token, customer_id=customer_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Token not found or already revoked")
+    return {"status": "revoked", "token": token}
 
 
 @app.post("/iso20022/pacs004")

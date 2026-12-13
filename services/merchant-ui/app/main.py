@@ -211,7 +211,9 @@ def merchant_portal() -> HTMLResponse:
               <th>Token de referencia</th>
               <th>Tarjeta</th>
               <th>Monto</th>
+              <th>Comisión (2.9%) / Neto</th>
               <th>Conciliación / Abono</th>
+              <th>Acción</th>
             </tr>
           </thead>
           <tbody id="orders-tbody"></tbody>

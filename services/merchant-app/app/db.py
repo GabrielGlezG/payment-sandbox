@@ -48,6 +48,9 @@ class OrderDatabase:
                 conn.execute("ALTER TABLE orders ADD COLUMN customer_id TEXT")
             if "token_type" not in existing_order_cols:
                 conn.execute("ALTER TABLE orders ADD COLUMN token_type TEXT NOT NULL DEFAULT 'single_use'")
+            if "idempotency_key" not in existing_order_cols:
+                conn.execute("ALTER TABLE orders ADD COLUMN idempotency_key TEXT")
+            conn.commit()
 
             conn.execute(
                 """
@@ -66,14 +69,14 @@ class OrderDatabase:
             )
             conn.commit()
 
-    def save_order(self, order: OrderRecord) -> None:
+    def save_order(self, order: OrderRecord, idempotency_key: str | None = None) -> None:
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO orders (
                     order_id, token, last4, exp_month, exp_year,
-                    amount, currency, uetr, status, customer_id, token_type, created_at_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    amount, currency, uetr, status, customer_id, token_type, idempotency_key, created_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     order.order_id,
@@ -87,17 +90,50 @@ class OrderDatabase:
                     order.status,
                     order.customer_id,
                     order.token_type,
+                    idempotency_key,
                     order.created_at_utc,
                 ),
             )
             conn.commit()
+
+    def get_order_by_idempotency_key(self, idempotency_key: str) -> OrderRecord | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM orders WHERE idempotency_key = ? LIMIT 1", (idempotency_key,)).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        d.pop("idempotency_key", None)
+        return OrderRecord(**d)
+
+    def list_orders(self, limit: int = 100) -> list[OrderRecord]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM orders ORDER BY created_at_utc DESC LIMIT ?", (limit,)).fetchall()
+        results: list[OrderRecord] = []
+        for r in rows:
+            d = dict(r)
+            d.pop("idempotency_key", None)
+            results.append(OrderRecord(**d))
+        return results
+
+    def update_order_status(self, order_id: str, new_status: str) -> OrderRecord | None:
+        with self._connect() as conn:
+            conn.execute("UPDATE orders SET status = ? WHERE order_id = ?", (new_status, order_id))
+            conn.commit()
+            row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        d.pop("idempotency_key", None)
+        return OrderRecord(**d)
 
     def get_order(self, order_id: str) -> OrderRecord | None:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM orders WHERE order_id = ?", (order_id,)).fetchone()
         if row is None:
             return None
-        return OrderRecord(**dict(row))
+        d = dict(row)
+        d.pop("idempotency_key", None)
+        return OrderRecord(**d)
 
     def save_payment_method(self, record: SavedPaymentMethodRecord) -> SavedPaymentMethodRecord:
         with self._connect() as conn:

@@ -1,0 +1,42 @@
+name: CI — Payment Simulator
+
+on:
+  push:
+    branches: [main, master, "GabrielGlezG/**"]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio httpx fastapi pydantic lxml cryptography asyncpg python-multipart
+
+      - name: Syntax check (py_compile)
+        run: python -m compileall -q services tests
+
+      - name: Run PCI DSS scope & Luhn audit (production code)
+        run: python .agents/skills/pci-scope-audit/scripts/audit_pci.py --root .
+
+      - name: Validate docker-compose.yml syntax
+        run: |
+          cp .env.example .env
+          docker compose config -q
+
+      - name: Run service unit tests
+        run: |
+          for svc in token-vault-hsm issuer-simulator iso-orchestrator merchant-app mini-siem; do
+            if [ -d "services/$svc/tests" ]; then
+              echo "=== Testing $svc ==="
+              PYTHONPATH="services/$svc" pytest -q "services/$svc/tests"
+            fi
+          done

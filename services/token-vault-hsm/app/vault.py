@@ -37,7 +37,7 @@ class CardDataVault:
         if db_path != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=10.0)
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -62,12 +62,17 @@ class CardDataVault:
             existing_cols = {
                 row[1] for row in self._conn.execute("PRAGMA table_info(vault_records)").fetchall()
             }
-            if "token_type" not in existing_cols:
-                self._conn.execute("ALTER TABLE vault_records ADD COLUMN token_type TEXT NOT NULL DEFAULT 'single_use'")
-            if "customer_id" not in existing_cols:
-                self._conn.execute("ALTER TABLE vault_records ADD COLUMN customer_id TEXT")
-            if "brand" not in existing_cols:
-                self._conn.execute("ALTER TABLE vault_records ADD COLUMN brand TEXT")
+            for col_name, col_def in (
+                ("token_type", "TEXT NOT NULL DEFAULT 'single_use'"),
+                ("customer_id", "TEXT"),
+                ("brand", "TEXT"),
+                ("revoked_at", "TEXT"),
+            ):
+                if col_name not in existing_cols:
+                    try:
+                        self._conn.execute(f"ALTER TABLE vault_records ADD COLUMN {col_name} {col_def}")
+                    except sqlite3.OperationalError:
+                        pass
             self._conn.commit()
 
     def _generate_token(self, pan: str, token_type: str = "single_use", customer_id: Optional[str] = None) -> str:
@@ -154,7 +159,8 @@ class CardDataVault:
         with self._lock:
             row = self._conn.execute(
                 """
-                SELECT token, encrypted_pan, dek_id, last4, exp_month, exp_year, token_type, customer_id, brand
+                SELECT token, encrypted_pan, dek_id, last4, exp_month, exp_year,
+                       token_type, customer_id, brand, revoked_at
                 FROM vault_records
                 WHERE token = ?
                 """,
@@ -164,7 +170,9 @@ class CardDataVault:
         if row is None:
             raise KeyError("Token not found")
 
-        _, encrypted_pan_hex, dek_id, last4, exp_month, exp_year, token_type, customer_id, brand = row
+        _, encrypted_pan_hex, dek_id, last4, exp_month, exp_year, token_type, customer_id, brand, revoked_at = row
+        if revoked_at:
+            raise PermissionError("Token has been revoked")
         _, dek_bytes = self._hsm.get_dek(dek_id)
         raw = bytes.fromhex(encrypted_pan_hex)
         nonce, ciphertext = raw[:12], raw[12:]
@@ -180,6 +188,23 @@ class CardDataVault:
             "customer_id": customer_id,
             "brand": brand,
         }
+
+    def revoke(self, token: str, customer_id: Optional[str] = None) -> bool:
+        """Mark a token as revoked (revoked_at UTC). Returns True if revoked."""
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            if customer_id:
+                cur = self._conn.execute(
+                    "UPDATE vault_records SET revoked_at = ? WHERE token = ? AND (customer_id = ? OR customer_id IS NULL)",
+                    (now, token, customer_id),
+                )
+            else:
+                cur = self._conn.execute(
+                    "UPDATE vault_records SET revoked_at = ? WHERE token = ?",
+                    (now, token),
+                )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def count_records(self) -> int:
         with self._lock:

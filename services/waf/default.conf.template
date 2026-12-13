@@ -6,18 +6,24 @@ server {
     ssl_certificate_key /certs/waf.key;
     ssl_protocols       TLSv1.2 TLSv1.3;
 
+    # Dynamic Docker DNS resolution so container recreations never cause stale-IP 502s
+    resolver 127.0.0.11 valid=10s ipv6=off;
+
     add_header X-WAF-Protected "ModSecurity-CRS" always;
     add_header X-Content-Type-Options "nosniff" always;
 
     location /api/ {
-        proxy_pass http://merchant-app:8000/;
+        set $merchant_app_upstream http://merchant-app:8000;
+        rewrite ^/api/(.*)$ /$1 break;
+        proxy_pass $merchant_app_upstream;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
     }
 
     location / {
-        proxy_pass http://merchant-ui:3000;
+        set $merchant_ui_upstream http://merchant-ui:3000;
+        proxy_pass $merchant_ui_upstream;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-Proto https;

@@ -246,4 +246,55 @@ def evaluate_event(
             )
         )
 
+    # Temporal correlation 1: Card testing (>10 DE 39 51/96 rejections in 60s)
+    now_dt = datetime.now(timezone.utc)
+    recent_60s = []
+    for ev in recent_events[-200:]:
+        try:
+            ev_dt = datetime.fromisoformat(ev.created_at_utc)
+            if (now_dt - ev_dt).total_seconds() <= 60:
+                recent_60s.append(ev)
+        except Exception:
+            continue
+
+    de39_rejects = [
+        ev for ev in recent_60s
+        if str((ev.payload or {}).get("de39", "")) in {"51", "96"}
+        or str((ev.payload or {}).get("response_code", "")) in {"51", "96"}
+    ]
+    if len(de39_rejects) > 10:
+        alerts.append(
+            AlertRecord(
+                alert_id=f"alrt_{uuid.uuid4().hex[:16]}",
+                rule_id="PCI-DSS-10.4.1.1-CARD-TESTING",
+                severity="CRITICAL",
+                title="Posible ataque de Card Testing (>10 rechazos DE 39 en 60s)",
+                description=f"Se correlacionaron {len(de39_rejects)} rechazos DE 39 (51/96) en los últimos 60 segundos.",
+                source_service=raw_event.source_service,
+                event_id=stored_event.event_id,
+                created_at_utc=now_utc,
+                evidence={"count_60s": len(de39_rejects), "window_seconds": 60},
+            )
+        )
+
+    # Temporal correlation 2: MFA / login brute force (>=5 failures in 60s)
+    mfa_failures = [
+        ev for ev in recent_60s
+        if ev.event_type.lower() in {"mfa_failed", "auth_failed", "login_lockout"}
+    ]
+    if len(mfa_failures) >= 5:
+        alerts.append(
+            AlertRecord(
+                alert_id=f"alrt_{uuid.uuid4().hex[:16]}",
+                rule_id="PCI-DSS-8.3.4-MFA-BRUTE-FORCE",
+                severity="CRITICAL",
+                title="Posible ataque de fuerza bruta MFA / credenciales",
+                description=f"Se detectaron {len(mfa_failures)} fallos de autenticación/MFA en los últimos 60 segundos.",
+                source_service=raw_event.source_service,
+                event_id=stored_event.event_id,
+                created_at_utc=now_utc,
+                evidence={"count_60s": len(mfa_failures), "window_seconds": 60},
+            )
+        )
+
     return alerts

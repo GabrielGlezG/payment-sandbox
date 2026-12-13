@@ -98,9 +98,27 @@ async def ingest_waf_log(request: Request) -> EventIngestResponse:
 
 
 @app.get("/events", response_model=list[StoredEvent])
-def list_events(limit: int = Query(default=100, ge=1, le=1000)) -> list[StoredEvent]:
-    """List ingested immutable UTC events."""
-    return get_storage().list_events(limit=limit)
+def list_events(
+    limit: int = Query(default=100, ge=1, le=1000),
+    event_type: str | None = Query(default=None),
+    source_service: str | None = Query(default=None),
+    correlation_id: str | None = Query(default=None),
+    since: str | None = Query(default=None),
+    until: str | None = Query(default=None),
+) -> list[StoredEvent]:
+    """List ingested immutable UTC events with optional forensic filters."""
+    items = get_storage().list_events(limit=1000)
+    if event_type:
+        items = [e for e in items if e.event_type == event_type]
+    if source_service:
+        items = [e for e in items if e.source_service == source_service]
+    if correlation_id:
+        items = [e for e in items if (e.correlation_id or "") == correlation_id]
+    if since:
+        items = [e for e in items if e.created_at_utc >= since]
+    if until:
+        items = [e for e in items if e.created_at_utc <= until]
+    return items[-limit:]
 
 
 @app.get("/alerts", response_model=list[AlertRecord])

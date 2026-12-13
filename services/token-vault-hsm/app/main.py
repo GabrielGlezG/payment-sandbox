@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import base64
+import collections
 import hashlib
 import hmac
 import logging
 import os
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Optional
@@ -98,6 +101,36 @@ class AdminImportTR31Request(AdminAuthRequest):
     tr31_block: str = Field(..., min_length=32)
 
 
+class _SlidingWindowRateLimiter:
+    """Thread-safe sliding-window rate limiter to protect /tokenize and /detokenize."""
+
+    def __init__(self, max_requests: int, window_seconds: int = 60) -> None:
+        self._max = max_requests
+        self._window = window_seconds
+        self._lock = threading.Lock()
+        self._buckets: dict[str, collections.deque[float]] = collections.defaultdict(collections.deque)
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - self._window
+        with self._lock:
+            q = self._buckets[key]
+            while q and q[0] < cutoff:
+                q.popleft()
+            if len(q) >= self._max:
+                return False
+            q.append(now)
+            return True
+
+
+_TOKENIZE_LIMITER = _SlidingWindowRateLimiter(int(os.getenv("VAULT_TOKENIZE_RPM", "120")), 60)
+_DETOKENIZE_LIMITER = _SlidingWindowRateLimiter(int(os.getenv("VAULT_DETOKENIZE_RPM", "240")), 60)
+
+
+class TokenRevokeRequest(BaseModel):
+    customer_id: Optional[str] = Field(default=None, max_length=64)
+
+
 def _extract_payload_bytes(payload_hex: Optional[str], payload: Optional[str]) -> bytes:
     if payload_hex is not None:
         try:
@@ -186,6 +219,10 @@ def create_app(config: Optional[VaultConfig] = None) -> FastAPI:
         x_service_token: Optional[str] = Header(default=None),
         x_service_name: Optional[str] = Header(default=None),
     ) -> DetokenizeResponse:
+        caller_key = request.client.host if request.client else "unknown"
+        if not _DETOKENIZE_LIMITER.allow(caller_key):
+            _emit_siem_event(cfg.siem_url, "DETOKENIZE_RATE_LIMIT_EXCEEDED", "HIGH", f"Rate limit exceeded for detokenize from {caller_key}")
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded")
         token_candidate = x_service_token or ""
         if not token_candidate and authorization and authorization.lower().startswith("bearer "):
             token_candidate = authorization[7:].strip()
@@ -214,11 +251,32 @@ def create_app(config: Optional[VaultConfig] = None) -> FastAPI:
 
         try:
             record = vault.detokenize(req.token)
+        except PermissionError as exc:
+            _emit_siem_event(cfg.siem_url, "REVOKED_TOKEN_ATTEMPT", "HIGH", f"Attempt to detokenize revoked token {req.token}")
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Token not found") from exc
 
         logger.info("Detokenized %s for %s", req.token, cfg.allowed_detokenize_caller)
         return DetokenizeResponse(**record)
+
+    @app.post("/tokens/{token}/revoke")
+    def revoke_token(
+        token: str,
+        body: Optional[TokenRevokeRequest] = None,
+        authorization: Optional[str] = Header(default=None),
+        x_service_token: Optional[str] = Header(default=None),
+    ) -> dict:
+        token_candidate = x_service_token or ""
+        if not token_candidate and authorization and authorization.lower().startswith("bearer "):
+            token_candidate = authorization[7:].strip()
+        if not token_candidate or not hmac.compare_digest(token_candidate, cfg.detokenize_service_token):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Revocation restricted to iso-orchestrator")
+        revoked = vault.revoke(token, customer_id=body.customer_id if body else None)
+        if not revoked:
+            raise HTTPException(status_code=404, detail="Token not found")
+        _emit_siem_event(cfg.siem_url, "TOKEN_REVOKED", "INFO", f"Revoked token {token}")
+        return {"status": "revoked", "token": token}
 
     @app.post("/hsm/mac/sign")
     def hsm_mac_sign(req: MacSignRequest) -> dict:
@@ -327,7 +385,11 @@ def create_public_app(config: Optional[VaultConfig] = None) -> FastAPI:
         return {"status": "ok", "service": "token-vault-hsm", "listener": "public"}
 
     @pub.post("/tokenize", response_model=TokenizeResponse)
-    def tokenize(req: TokenizeRequest) -> TokenizeResponse:
+    def tokenize(req: TokenizeRequest, request: Request) -> TokenizeResponse:
+        client_ip = request.client.host if request.client else "unknown"
+        if not _TOKENIZE_LIMITER.allow(client_ip):
+            _emit_siem_event(cfg.siem_url, "TOKENIZE_RATE_LIMIT_EXCEEDED", "HIGH", f"Rate limit exceeded for tokenize from {client_ip}")
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded")
         # CVV is intentionally discarded in volatile memory and never stored or logged (Req. 3.3.1.2).
         effective_type = "multi_use" if (req.save_card or req.token_type == "multi_use") else "single_use"
         try:

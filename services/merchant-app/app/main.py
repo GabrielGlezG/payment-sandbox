@@ -190,11 +190,23 @@ def list_customer_payment_methods(customer_id: str) -> list[SavedPaymentMethodRe
 
 @app.delete("/customers/{customer_id}/payment-methods/{token_id}")
 def delete_customer_payment_method(customer_id: str, token_id: str) -> dict[str, object]:
-    """Delete a saved payment method verifying ownership by customer_id."""
+    """Delete a saved payment method and revoke multi_use token in vault via iso-orchestrator."""
     deleted = get_db().delete_payment_method(customer_id, token_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Saved payment method not found")
-    return {"status": "deleted", "customer_id": customer_id, "token_id": token_id}
+    orchestrator_url = os.getenv("ISO_ORCHESTRATOR_URL", "https://iso-orchestrator:8002").rstrip("/")
+    ca_bundle = os.getenv("TLS_CA_BUNDLE", "/certs/ca.crt")
+    revoked_in_vault = False
+    try:
+        with httpx.Client(timeout=4.0, verify=ca_bundle) as client:
+            r = client.post(
+                f"{orchestrator_url}/tokens/revoke",
+                json={"token": token_id, "customer_id": customer_id},
+            )
+            revoked_in_vault = r.status_code == 200
+    except httpx.HTTPError:
+        logger.warning("No se pudo revocar %s en token-vault-hsm vía iso-orchestrator", token_id)
+    return {"status": "deleted", "customer_id": customer_id, "token_id": token_id, "revoked_in_vault": revoked_in_vault}
 
 
 @app.post("/checkout", response_model=OrderRecord, status_code=201)
@@ -216,6 +228,12 @@ async def checkout(request: Request) -> OrderRecord:
 
     req = CheckoutRequest(**raw_body)
     db = get_db()
+
+    idem_key = (request.headers.get("Idempotency-Key") or "").strip() or None
+    if idem_key:
+        existing_order = db.get_order_by_idempotency_key(idem_key)
+        if existing_order is not None:
+            return existing_order
 
     # Mitigate abuse of high-value multi_use tokens across customers
     existing_owners = db.get_token_owners(req.token)
@@ -266,7 +284,7 @@ async def checkout(request: Request) -> OrderRecord:
         token_type=effective_token_type,
         created_at_utc=created_at_utc,
     )
-    db.save_order(order)
+    db.save_order(order, idempotency_key=idem_key)
 
     logger.info(
         "Orden procesada order_id=%s token=%s token_type=%s last4=%s status=%s uetr=%s",
@@ -291,6 +309,79 @@ async def checkout(request: Request) -> OrderRecord:
         correlation_id=order.uetr,
     )
     return order
+
+
+@app.get("/orders", response_model=list[OrderRecord])
+def list_orders(limit: int = 100) -> list[OrderRecord]:
+    """List real persisted commercial orders (token + last4 only, zero PAN/CVV)."""
+    return get_db().list_orders(limit=min(max(limit, 1), 500))
+
+
+def _build_pacs004_xml(order: OrderRecord) -> str:
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    msg_id = f"RTR-{order.order_id}"
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Envelope xmlns="urn:iso:std:iso:20022:tech:xsd:head.001.001.02">'
+        "<AppHdr>"
+        "<Fr><FIId><FinInstnId><BICFI>MERCHCLSCLRM</BICFI></FinInstnId></FIId></Fr>"
+        "<To><FIId><FinInstnId><BICFI>ORCHCLRMXXX</BICFI></FinInstnId></FIId></To>"
+        f"<BizMsgIdr>{msg_id}</BizMsgIdr>"
+        "<MsgDefIdr>pacs.004.001.09</MsgDefIdr>"
+        f"<CreDt>{now_iso}</CreDt>"
+        "</AppHdr>"
+        '<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.004.001.09">'
+        "<PmtRtr>"
+        f"<GrpHdr><MsgId>{msg_id}</MsgId><CreDtTm>{now_iso}</CreDtTm><NbOfTxs>1</NbOfTxs></GrpHdr>"
+        "<TxInf>"
+        f"<RtrId>{msg_id}</RtrId>"
+        f"<OrgnlEndToEndId>{order.order_id}</OrgnlEndToEndId>"
+        f"<OrgnlUETR>{order.uetr}</OrgnlUETR>"
+        f"<UETR>{order.uetr}</UETR>"
+        f'<RtrdIntrBkSttlmAmt Ccy="{escape(order.currency)}">{order.amount:.2f}</RtrdIntrBkSttlmAmt>'
+        f"<Dbtr><Nm>Comercio</Nm><PstlAdr><TwnNm>Santiago</TwnNm><Ctry>CL</Ctry></PstlAdr></Dbtr>"
+        f"<DbtrAcct><Id><Othr><Id>{escape(order.token)}</Id></Othr></Id></DbtrAcct>"
+        "</TxInf>"
+        "</PmtRtr>"
+        "</Document>"
+        "</Envelope>"
+    )
+
+
+@app.post("/orders/{order_id}/refund", response_model=OrderRecord)
+def refund_order(order_id: str) -> OrderRecord:
+    """Issue a pacs.004 payment return through iso-orchestrator and mark order REFUNDED."""
+    db = get_db()
+    order = db.get_order(order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.status != "APPROVED":
+        raise HTTPException(status_code=409, detail=f"Only APPROVED orders can be refunded (current: {order.status})")
+
+    orchestrator_url = os.getenv("ISO_ORCHESTRATOR_URL", "https://iso-orchestrator:8002").rstrip("/")
+    ca_bundle = os.getenv("TLS_CA_BUNDLE", "/certs/ca.crt")
+    pacs004_xml = _build_pacs004_xml(order)
+    try:
+        with httpx.Client(timeout=10.0, verify=ca_bundle) as client:
+            resp = client.post(
+                f"{orchestrator_url}/iso20022/pacs004",
+                content=pacs004_xml.encode("utf-8"),
+                headers={"Content-Type": "application/xml"},
+            )
+        if resp.status_code not in (200, 201, 202):
+            raise HTTPException(status_code=502, detail=f"Refund rejected by orchestrator (HTTP {resp.status_code})")
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="Orchestrator unavailable for refund") from exc
+
+    updated = db.update_order_status(order_id, "REFUNDED")
+    _emit_siem_event(
+        event_type="order_refund",
+        severity="INFO",
+        message=f"Reembolso pacs.004 completado para orden {order_id}",
+        payload={"order_id": order_id, "last4": order.last4, "amount": order.amount, "currency": order.currency},
+        correlation_id=order.uetr,
+    )
+    return updated or order
 
 
 @app.get("/orders/{order_id}", response_model=OrderRecord)

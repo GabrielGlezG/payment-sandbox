@@ -152,3 +152,8 @@ td.mono { font-family: var(--mono); font-size: 11px; }
 .lab-card h3 { font-size: 13px; margin: 0 0 6px; }
 .lab-card p { font-size: 12px; color: var(--muted); margin: 0 0 12px; }
 .lab-out { margin-top: 12px; font-family: var(--mono); font-size: 12px; color: var(--emerald); }
+.filter-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.filter-row input {
+  padding: 6px 10px; border-radius: 6px; border: 1px solid #334155;
+  background: #020617; color: var(--text); font-family: var(--mono); font-size: 11px;
+}

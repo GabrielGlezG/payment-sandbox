@@ -93,6 +93,19 @@ class TokenVaultClient:
             return False
         return bool(resp.json().get("valid", False))
 
+    async def revoke_token(self, token: str, customer_id: Optional[str] = None) -> bool:
+        """Revoke a multi_use token in token-vault-hsm over mTLS (keeps merchant-app out of CDE)."""
+        payload: dict[str, Any] = {}
+        if customer_id:
+            payload["customer_id"] = customer_id
+        async with httpx.AsyncClient(verify=self.verify, timeout=5.0) as client:
+            resp = await client.post(
+                f"{self.base_url}/tokens/{token}/revoke",
+                json=payload,
+                headers=self._headers(),
+            )
+        return resp.status_code == 200
+
 
 class IssuerTcpClient:
     """Async binary TCP client for issuer-simulator:8583."""

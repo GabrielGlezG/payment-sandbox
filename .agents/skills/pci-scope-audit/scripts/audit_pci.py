@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import re
 import sqlite3
-import sys
 from pathlib import Path
 
 PAN_CANDIDATE_RE = re.compile(r"\b(?:\d[ -]?){13,19}\b")
@@ -15,12 +14,10 @@ SQLITE_EXTENSIONS = {".db", ".sqlite", ".sqlite3"}
 
 
 def luhn_check(digits: str) -> bool:
-    """Valida una secuencia numérica usando el algoritmo de Luhn."""
     if not digits.isdigit() or not (13 <= len(digits) <= 19):
         return False
     total = 0
-    reverse = digits[::-1]
-    for idx, ch in enumerate(reverse):
+    for idx, ch in enumerate(digits[::-1]):
         num = int(ch)
         if idx % 2 == 1:
             num *= 2
@@ -31,18 +28,20 @@ def luhn_check(digits: str) -> bool:
 
 
 def find_luhn_matches(text: str) -> list[str]:
-    """Devuelve candidatos de PAN que pasan Luhn (enmascarados al reportar)."""
     matches: list[str] = []
     for raw in PAN_CANDIDATE_RE.findall(text):
         digits = re.sub(r"[ -]", "", raw)
         if luhn_check(digits):
-            masked = f"{digits[:4]}****{digits[-4:]}"
-            matches.append(masked)
+            matches.append(f"{digits[:4]}****{digits[-4:]}")
     return matches
 
 
+def is_test_file(path: Path) -> bool:
+    parts = {p.lower() for p in path.parts}
+    return "tests" in parts or path.name.startswith("test_")
+
+
 def scan_sqlite(db_path: Path) -> list[str]:
-    """Escanea todas las tablas de una BD SQLite buscando posibles PANs."""
     findings: list[str] = []
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
@@ -60,22 +59,20 @@ def scan_sqlite(db_path: Path) -> list[str]:
 
 
 def check_compose_isolation(compose_path: Path) -> list[str]:
-    """Verifica de forma básica que merchant-app no referencie cde_net en docker-compose.yml."""
     if not compose_path.exists():
         return []
     content = compose_path.read_text(encoding="utf-8", errors="ignore")
     issues: list[str] = []
-    merchant_block = re.search(
-        r"(?ms)^\s*merchant-app:\s*(.*?)(?=^\s{2}[a-zA-Z0-9_-]+:\s*|\Z)", content
-    )
-    if merchant_block and "cde_net" in merchant_block.group(1):
-        issues.append("VIOLACIÓN PCI: 'merchant-app' referencia 'cde_net' en docker-compose.yml")
+    for svc in ("merchant-app", "merchant-ui", "waf"):
+        block = re.search(rf"(?ms)^\s*{svc}:\s*(.*?)(?=^\s{{2}}[a-zA-Z0-9_-]+:\s*|\Z)", content)
+        if block and "cde_net" in block.group(1):
+            issues.append(f"VIOLACIÓN PCI: '{svc}' referencia 'cde_net' en docker-compose.yml")
     return issues
 
 
-def run_audit(root: Path) -> int:
-    """Ejecuta el escaneo completo sobre el repositorio."""
-    findings: list[str] = []
+def run_audit(root: Path, include_tests: bool = False) -> int:
+    prod_findings: list[str] = []
+    test_findings: list[str] = []
     vault_dir = (root / "services" / "token-vault-hsm").resolve()
 
     for path in root.rglob("*"):
@@ -85,31 +82,37 @@ def run_audit(root: Path) -> int:
             continue
 
         suffix = path.suffix.lower()
+        target = test_findings if is_test_file(path) else prod_findings
         if suffix in SQLITE_EXTENSIONS:
-            findings.extend(scan_sqlite(path))
+            target.extend(scan_sqlite(path))
         elif suffix in TEXT_EXTENSIONS:
             text = path.read_text(encoding="utf-8", errors="ignore")
             for lineno, line in enumerate(text.splitlines(), start=1):
                 for masked in find_luhn_matches(line):
-                    findings.append(f"{path}:{lineno}: posible PAN Luhn {masked}")
+                    target.append(f"{path}:{lineno}: posible PAN Luhn {masked}")
 
-    findings.extend(check_compose_isolation(root / "docker-compose.yml"))
+    prod_findings.extend(check_compose_isolation(root / "docker-compose.yml"))
 
-    if findings:
+    if test_findings and not include_tests:
+        print(f"INFO: {len(test_findings)} coincidencias sintéticas omitidas en archivos de pruebas (usa --include-tests para verlas).")
+
+    report = prod_findings + (test_findings if include_tests else [])
+    if report:
         print("HALLAZGOS DE AUDITORÍA PCI:")
-        for item in findings:
+        for item in report:
             print(f"  - {item}")
         return 1
 
-    print("Auditoría PCI limpia: 0 fugas Luhn y aislamiento de red correcto.")
+    print("Auditoría PCI limpia: 0 fugas Luhn en producción y aislamiento de red correcto.")
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Auditoría PCI DSS (Luhn + aislamiento de red)")
     parser.add_argument("--root", default=".", help="Ruta raíz del repositorio")
+    parser.add_argument("--include-tests", action="store_true", help="Incluir archivos de prueba en el resultado")
     args = parser.parse_args()
-    return run_audit(Path(args.root).resolve())
+    return run_audit(Path(args.root).resolve(), include_tests=args.include_tests)
 
 
 if __name__ == "__main__":

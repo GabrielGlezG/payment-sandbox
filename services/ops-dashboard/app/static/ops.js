@@ -1,23 +1,6 @@
 (function () {
   "use strict";
 
-  var SAMPLE_XML = [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<Envelope xmlns="urn:iso:std:iso:20022:tech:xsd:head.001.001.04">',
-    '  <AppHdr><MsgDefIdr>pacs.008.001.13</MsgDefIdr><BizMsgIdr>PS-20261213-0001</BizMsgIdr></AppHdr>',
-    '  <Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.008.001.13">',
-    '    <FIToFICstmrCdtTrf>',
-    '      <CdtTrfTxInf>',
-    '        <PmtId><UETR>c6123043-2c31-41c4-9611-252c34e16f45</UETR></PmtId>',
-    '        <IntrBkSttlmAmt Ccy="USD">33.00</IntrBkSttlmAmt>',
-    '        <Dbtr><PstlAdr><TwnNm>Santiago</TwnNm><Ctry>CL</Ctry></PstlAdr></Dbtr>',
-    '        <DbtrAcct><Id><Othr><Id>tok_v1_450ea6b7a65118fad38a74ff</Id></Othr></Id></DbtrAcct>',
-    '      </CdtTrfTxInf>',
-    '    </FIToFICstmrCdtTrf>',
-    '  </Document>',
-    '</Envelope>'
-  ].join("\n");
-
   var DE39_GLOSSARY = {
     "00": "00 - Approved",
     "51": "51 - Insufficient Funds",
@@ -26,22 +9,21 @@
     "96": "96 - System Malfunction"
   };
 
-  var SWITCH_ROWS = [
-    { stan: "100001", rrn: "261000018684", uetr: "c6123043-2c31-41c4-9611-252c34e16f45", mti: "0200 / 0420", ttype: "multi_use (Card on File)", pg: "REVERSED", de39: "91" },
-    { stan: "100002", rrn: "261000023233", uetr: "fe9661e9-a666-479e-b0d3-33ca184ea160", mti: "0200 / 0210", ttype: "single_use", pg: "AUTHORIZED", de39: "00" },
-    { stan: "900101", rrn: "634712900101", uetr: "—", mti: "0200 / 0210", ttype: "single_use", pg: "ERROR", de39: "63" }
+  var DE_FIELDS = [
+    { de: 2, name: "PAN (Tokenizado en logs)", fmt: "n LLVAR (16)", val: "**** **** **** ****", desc: "Destokenizado solo dentro de CDE (mTLS :8444). Enmascarado fuera del HSM." },
+    { de: 3, name: "Processing Code", fmt: "n 6", val: "000000", desc: "Compra estándar de bienes/servicios." },
+    { de: 4, name: "Amount, Transaction", fmt: "n 12", val: "Dinámico (ver tabla)", desc: "Monto en unidades menores. Protegido por MAC DE 64." },
+    { de: 11, name: "STAN", fmt: "n 6", val: "Persistido en /data/orchestrator.db", desc: "Systems Trace Audit Number. Preservado idéntico en reverso 0420/0430." },
+    { de: 37, name: "RRN", fmt: "an 12", val: "Generado por transacción", desc: "Retrieval Reference Number. Preservado idéntico en reverso 0420/0430." },
+    { de: 39, name: "Response Code", fmt: "an 2", val: "00 / 51 / 63 / 91 / 96", desc: "00 Approved, 51 Insufficient Funds, 63 MAC/Security, 91 Timeout, 96 System." },
+    { de: 48, name: "Additional Data (UETR)", fmt: "ans LLLVAR", val: "UETR=<uuid-v4>", desc: "Propaga UETR UUID v4 hacia issuer-simulator y PostgreSQL issuer-db." },
+    { de: 64, name: "MAC (64-bit)", fmt: "b 8 bytes", val: "HMAC-SHA256-64", desc: "Calculado por token-vault-hsm (llave TR-31 M3) sobre mTLS.", mac: true }
   ];
 
-  var DE_FIELDS = [
-    { de: 2, name: "PAN (Tokenizado en logs)", fmt: "n LLVAR (16)", val: "411111******1111", desc: "Destokenizado solo dentro de CDE (mTLS :8444). Enmascarado fuera del HSM." },
-    { de: 3, name: "Processing Code", fmt: "n 6", val: "000000", desc: "Compra estándar de bienes/servicios." },
-    { de: 4, name: "Amount, Transaction", fmt: "n 12", val: "000000003300", desc: "Monto en unidades menores (33.00 USD). Protegido por MAC DE 64." },
-    { de: 11, name: "STAN", fmt: "n 6", val: "100001", desc: "Systems Trace Audit Number. Preservado idéntico en reverso 0420/0430." },
-    { de: 37, name: "RRN", fmt: "an 12", val: "261000018684", desc: "Retrieval Reference Number. Preservado idéntico en reverso 0420/0430." },
-    { de: 39, name: "Response Code", fmt: "an 2", val: "00 - Approved", desc: "00 Approved, 51 Insufficient Funds, 63 MAC/Security, 91 Timeout, 96 System." },
-    { de: 48, name: "Additional Data (UETR)", fmt: "ans LLLVAR", val: "UETR=c6123043-2c31-41c4-9611-252c34e16f45", desc: "Propaga UETR UUID v4 hacia issuer-simulator y PostgreSQL issuer-db." },
-    { de: 64, name: "MAC (64-bit)", fmt: "b 8 bytes", val: "A9F3C1047E2B88D1", desc: "HMAC-SHA256 truncado a 64 bits calculado por token-vault-hsm (TR-31 M3).", mac: true }
-  ];
+  function getCsrfToken() {
+    var m = document.querySelector('meta[name="csrf-token"]');
+    return m ? m.getAttribute("content") || "" : "";
+  }
 
   function setupTabs() {
     var btns = document.querySelectorAll(".tab-btn");
@@ -52,31 +34,6 @@
         btns.forEach(function (b) { b.classList.toggle("active", b === btn); });
         panes.forEach(function (p) { p.classList.toggle("hidden", p.id !== target); });
       });
-    });
-  }
-
-  function renderSwitchTable() {
-    var tbody = document.getElementById("switch-tbody");
-    if (!tbody) { return; }
-    tbody.textContent = "";
-    SWITCH_ROWS.forEach(function (r) {
-      var tr = document.createElement("tr");
-      var cells = [
-        { text: r.stan, cls: "mono" },
-        { text: r.rrn, cls: "mono" },
-        { text: r.uetr, cls: "mono" },
-        { text: r.mti, cls: "mono" },
-        { text: r.ttype || "single_use", cls: "mono" },
-        { text: r.pg, cls: r.pg === "AUTHORIZED" ? "sev-INFO" : r.pg === "REVERSED" ? "sev-HIGH" : "sev-CRITICAL" },
-        { text: DE39_GLOSSARY[r.de39] || r.de39, cls: "mono" }
-      ];
-      cells.forEach(function (c) {
-        var td = document.createElement("td");
-        td.className = c.cls;
-        td.textContent = c.text;
-        tr.appendChild(td);
-      });
-      tbody.appendChild(tr);
     });
   }
 
@@ -102,6 +59,23 @@
       }
       if (i < arr.length - 1) { container.appendChild(document.createTextNode("\n")); }
     });
+  }
+
+  function buildLiveXmlPreview(tx) {
+    var p = (tx && tx.payload) || {};
+    return [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<Envelope xmlns="urn:iso:std:iso:20022:tech:xsd:head.001.001.04">',
+      '  <AppHdr><MsgDefIdr>' + (tx && tx.event_type === "order_refund" ? "pacs.004.001.14" : "pacs.008.001.13") + '</MsgDefIdr></AppHdr>',
+      '  <Document>',
+      '    <UETR>' + ((tx && tx.correlation_id) || "—") + '</UETR>',
+      '    <Status>' + (p.status || (tx && tx.severity) || "—") + '</Status>',
+      '    <TokenType>' + (p.token_type || "single_use") + '</TokenType>',
+      '    <Last4>' + (p.last4 || "—") + '</Last4>',
+      '    <CreatedUTC>' + ((tx && tx.created_at_utc) || "—") + '</CreatedUTC>',
+      '  </Document>',
+      '</Envelope>'
+    ].join("\n");
   }
 
   function renderDeInspector() {
@@ -130,12 +104,58 @@
     });
   }
 
+  function renderLiveTransactions(txs) {
+    var tbody = document.getElementById("switch-tbody");
+    var xmlBox = document.getElementById("xml-inspector");
+    if (!tbody) { return; }
+    tbody.textContent = "";
+    if (!txs.length) {
+      var tr0 = document.createElement("tr");
+      var td0 = document.createElement("td"); td0.colSpan = 6;
+      td0.textContent = "Sin transacciones coincidentes en mini-siem.";
+      tr0.appendChild(td0); tbody.appendChild(tr0);
+      if (xmlBox) { renderHighlightedXml(xmlBox, buildLiveXmlPreview(null)); }
+      return;
+    }
+    if (xmlBox) { renderHighlightedXml(xmlBox, buildLiveXmlPreview(txs[txs.length - 1])); }
+    txs.slice().reverse().forEach(function (tx) {
+      var p = tx.payload || {};
+      var st = p.status || tx.severity || "—";
+      var de39 = p.de39 || p.response_code || (st === "APPROVED" ? "00" : st === "DECLINED" ? "51" : st === "CRITICAL" ? "63" : "96");
+      var tr = document.createElement("tr");
+      tr.addEventListener("click", function () { if (xmlBox) { renderHighlightedXml(xmlBox, buildLiveXmlPreview(tx)); } });
+      [
+        { text: (tx.created_at_utc || "").slice(11, 19) + " UTC", cls: "mono" },
+        { text: tx.correlation_id || "—", cls: "mono" },
+        { text: tx.event_type || "—", cls: "mono" },
+        { text: p.token_type || "single_use", cls: "mono" },
+        { text: st, cls: st === "APPROVED" ? "sev-INFO" : st === "REFUNDED" ? "sev-HIGH" : "sev-CRITICAL" },
+        { text: DE39_GLOSSARY[String(de39)] || String(de39), cls: "mono" }
+      ].forEach(function (c) {
+        var td = document.createElement("td");
+        td.className = c.cls;
+        td.textContent = c.text;
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+  }
+
   async function loadSummary() {
+    var qs = new URLSearchParams();
+    var uetr = (document.getElementById("f-uetr") || {}).value || "";
+    var stan = (document.getElementById("f-stan") || {}).value || "";
+    var de39 = (document.getElementById("f-de39") || {}).value || "";
+    if (uetr.trim()) { qs.set("uetr", uetr.trim()); }
+    if (stan.trim()) { qs.set("stan", stan.trim()); }
+    if (de39.trim()) { qs.set("de39", de39.trim()); }
+
     try {
-      var resp = await fetch("/api/summary", { credentials: "same-origin" });
+      var resp = await fetch("/api/summary?" + qs.toString(), { credentials: "same-origin" });
       if (!resp.ok) { return; }
       var data = await resp.json();
       var alerts = data.alerts || [];
+      var txs = data.transactions || [];
       var anci = data.anci_report || {};
       var approval = data.approval_rate != null ? Number(data.approval_rate) : 100.0;
 
@@ -144,6 +164,8 @@
       document.getElementById("kpi-alerts").textContent = String(data.alerts_count || alerts.length);
       document.getElementById("kpi-tx").textContent = String(data.total_events || 0);
       document.getElementById("echo-time").textContent = new Date().toISOString().slice(11, 19) + " UTC";
+
+      renderLiveTransactions(txs);
 
       var fill = document.getElementById("ratio-fill");
       var ratioLbl = document.getElementById("ratio-label");
@@ -179,9 +201,7 @@
         });
         tbody.appendChild(tr);
       });
-    } catch (_err) {
-      // ignore transient errors
-    }
+    } catch (_err) {}
   }
 
   function setupLabActions() {
@@ -191,7 +211,11 @@
         var action = btn.dataset.lab;
         out.textContent = "Ejecutando simulación '" + action + "'...";
         try {
-          var resp = await fetch("/api/lab/" + action, { method: "POST", credentials: "same-origin" });
+          var resp = await fetch("/api/lab/" + action, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "X-CSRF-Token": getCsrfToken() }
+          });
           var data = await resp.json();
           out.textContent = "Resultado: " + JSON.stringify(data);
           loadSummary();
@@ -221,14 +245,11 @@
   }
 
   setupTabs();
-  renderSwitchTable();
-  var xmlBox = document.getElementById("xml-inspector");
-  if (xmlBox) {
-    renderHighlightedXml(xmlBox, SAMPLE_XML);
-    renderDeInspector();
-    loadSummary();
-    setupLabActions();
-    var refreshBtn = document.getElementById("btn-refresh");
-    if (refreshBtn) { refreshBtn.addEventListener("click", loadSummary); }
-  }
+  renderDeInspector();
+  loadSummary();
+  setupLabActions();
+  var refreshBtn = document.getElementById("btn-refresh");
+  if (refreshBtn) { refreshBtn.addEventListener("click", loadSummary); }
+  var filterBtn = document.getElementById("btn-filter");
+  if (filterBtn) { filterBtn.addEventListener("click", loadSummary); }
 })();

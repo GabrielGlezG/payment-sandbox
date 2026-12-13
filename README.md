@@ -2,6 +2,8 @@
 
 Ecosistema de simulación de pagos de extremo a extremo diseñado bajo segmentación estricta **PCI DSS v4.0.1**, mensajería **ISO 20022 (CBPR+)** validada contra XSD oficiales, protocolo binario **ISO 8583** sobre TCP/TLS, bóveda criptográfica **HSM/TR-31**, **WAF ModSecurity OWASP CRS** y monitoreo **SOC/SIEM** orientado a alertas tempranas (**Ley 21.663 / ANCI**).
 
+> **Aviso:** Este repositorio es un **sandbox educativo / de portafolio** y no está destinado a procesar pagos ni datos reales de tarjetas en producción. Los esquemas `.xsd` de ISO 20022 incluidos son referencias públicas.
+
 ---
 
 ## Arquitectura y Segmentación de Red

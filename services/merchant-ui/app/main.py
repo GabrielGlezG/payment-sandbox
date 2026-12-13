@@ -1,4 +1,4 @@
-"""Payment Simulator — Merchant Checkout UI (Out-of-Scope PCI DSS) with isolated iframe, SRI, and CSP report-to."""
+"""Payment Simulator — Merchant UI (Out-of-Scope): Payer Checkout (/) & Merchant Portal (/merchant-portal)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, Response
 
-app = FastAPI(title="Payment Simulator — Merchant UI", version="2.0.0")
+app = FastAPI(title="Payment Simulator — Merchant UI", version="3.0.0")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -21,27 +21,36 @@ def _asset_with_sri(filename: str) -> tuple[bytes, str]:
     return raw, sri
 
 
+def _security_headers(vault_origin: str) -> dict[str, str]:
+    csp_report_url = os.getenv("CSP_REPORT_URL", "http://localhost:8004/csp-reports").strip()
+    csp = (
+        f"default-src 'self'; script-src 'self'; style-src 'self'; "
+        f"frame-src {vault_origin}; connect-src 'self'; "
+        f"report-to csp; report-uri {csp_report_url}"
+    )
+    return {
+        "Content-Security-Policy": csp,
+        "Reporting-Endpoints": f'csp="{csp_report_url}"',
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+    }
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "merchant-ui"}
 
 
-@app.get("/static/checkout.js")
-def checkout_js() -> Response:
-    raw, _ = _asset_with_sri("checkout.js")
+@app.get("/static/{filename}")
+def static_asset(filename: str) -> Response:
+    if filename not in {"checkout.css", "checkout.js", "merchant-portal.js"}:
+        return Response(status_code=404)
+    raw, _ = _asset_with_sri(filename)
+    media = "text/css" if filename.endswith(".css") else "application/javascript"
     return Response(
         content=raw,
-        media_type="application/javascript",
-        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=300"},
-    )
-
-
-@app.get("/static/checkout.css")
-def checkout_css() -> Response:
-    raw, _ = _asset_with_sri("checkout.css")
-    return Response(
-        content=raw,
-        media_type="text/css",
+        media_type=media,
         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=300"},
     )
 
@@ -49,7 +58,6 @@ def checkout_css() -> Response:
 @app.get("/", response_class=HTMLResponse)
 def checkout_page() -> HTMLResponse:
     vault_origin = os.getenv("VAULT_PUBLIC_ORIGIN", "https://localhost:8443").rstrip("/")
-    csp_report_url = os.getenv("CSP_REPORT_URL", "http://localhost:8004/csp-reports").strip()
     _, js_sri = _asset_with_sri("checkout.js")
     _, css_sri = _asset_with_sri("checkout.css")
 
@@ -58,7 +66,7 @@ def checkout_page() -> HTMLResponse:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Payment Simulator — Portal de Pagos</title>
+  <title>Payment Simulator — Finalizar Compra</title>
   <link rel="stylesheet" href="/static/checkout.css" integrity="{css_sri}" crossorigin="anonymous" />
 </head>
 <body data-vault-origin="{vault_origin}">
@@ -68,13 +76,12 @@ def checkout_page() -> HTMLResponse:
         <div class="brand-mark">PS</div>
         <div>
           <div class="brand-title">Payment Simulator</div>
-          <div class="brand-sub">Portal de Pagos · Zona Out-of-Scope PCI DSS</div>
+          <div class="brand-sub">Finaliza tu compra de forma segura</div>
         </div>
       </div>
-      <div class="sec-badges">
-        <span class="badge badge-ok">WAF ModSecurity Activo</span>
-        <span class="badge badge-ok">TLS 1.3 / mTLS CDE</span>
-        <span class="badge badge-ok">Tokenización Aislada</span>
+      <div class="nav-links">
+        <span class="badge badge-ok">Compra protegida</span>
+        <a class="nav-link" href="/merchant-portal">Portal Comercio</a>
       </div>
     </div>
   </header>
@@ -83,7 +90,7 @@ def checkout_page() -> HTMLResponse:
     <div class="grid">
       <section class="card">
         <h2>
-          <span>Resumen del Pedido</span>
+          <span>Resumen de tu compra</span>
           <span class="currency-switch">
             <button id="cur-clp" class="currency-btn active" type="button">CLP</button>
             <button id="cur-usd" class="currency-btn" type="button">USD</button>
@@ -92,66 +99,112 @@ def checkout_page() -> HTMLResponse:
         <div id="item-list" class="item-list"></div>
         <div class="totals">
           <div class="total-line"><span>Subtotal</span><span id="subtotal">-</span></div>
-          <div class="total-line"><span>IVA referencial (19%)</span><span id="tax">-</span></div>
-          <div class="total-line total-grand"><span>Total</span><span id="grand-total">-</span></div>
+          <div class="total-line"><span>Impuestos (IVA 19%)</span><span id="tax">-</span></div>
+          <div class="total-line total-grand"><span>Total a pagar</span><span id="grand-total">-</span></div>
         </div>
       </section>
 
       <section class="card">
-        <h2>Datos del Pagador (CBPR+) &amp; Tarjeta</h2>
+        <h2>Dirección de facturación y pago</h2>
         <div class="form-grid">
           <div class="field-full">
             <label for="payer-name">Nombre completo</label>
-            <input id="payer-name" type="text" value="Camila Soto" placeholder="Nombre del pagador" />
+            <input id="payer-name" type="text" value="Camila Soto" placeholder="Nombre del titular" />
           </div>
           <div>
-            <label for="town">Ciudad (&lt;TwnNm&gt;)</label>
+            <label for="town">Ciudad</label>
             <input id="town" type="text" value="Santiago" placeholder="Santiago" />
           </div>
           <div>
-            <label for="country">País ISO-2 (&lt;Ctry&gt;)</label>
+            <label for="country">País</label>
             <input id="country" type="text" maxlength="2" value="CL" placeholder="CL" />
           </div>
         </div>
 
         <div class="iframe-wrap">
-          <div class="iframe-label">
-            <span>Iframe aislado · token-vault-hsm</span>
-            <span>PAN/CVV nunca tocan merchant-ui</span>
-          </div>
           <iframe
             id="vault-iframe"
             src="{vault_origin}/embed/card-form"
             sandbox="allow-scripts allow-same-origin allow-forms"
-            title="Formulario seguro de tarjeta"
+            title="Formulario de tarjeta protegido"
           ></iframe>
         </div>
 
-        <div id="token-status" class="token-pill">Esperando tokenización segura en el iframe...</div>
-        <button id="pay-btn" class="btn-pay" type="button" disabled>Pagar con token</button>
+        <div id="card-status" class="card-ready">Completa los datos de tu tarjeta para continuar.</div>
+        <button id="pay-btn" class="btn-pay" type="button" disabled>Pagar ahora</button>
       </section>
     </div>
 
     <section id="receipt" class="receipt hidden" aria-live="polite"></section>
-    <p class="footer-note">Protegido con SRI (SHA-384), CSP report-to hacia mini-siem (Req. 6.4.3 / 11.6.1) y segmentación estricta sin acceso a cde_net.</p>
+    <p class="footer-note">Tus datos de tarjeta son procesados directamente por la pasarela bancaria segura.</p>
   </main>
 
   <script src="/static/checkout.js" integrity="{js_sri}" crossorigin="anonymous"></script>
 </body>
 </html>"""
+    return HTMLResponse(content=html, headers=_security_headers(vault_origin))
 
-    csp = (
-        f"default-src 'self'; script-src 'self'; style-src 'self'; "
-        f"frame-src {vault_origin}; connect-src 'self'; "
-        f"report-to csp; report-uri {csp_report_url}"
-    )
-    return HTMLResponse(
-        content=html,
-        headers={
-            "Content-Security-Policy": csp,
-            "Reporting-Endpoints": f'csp="{csp_report_url}"',
-            "X-Content-Type-Options": "nosniff",
-            "X-Frame-Options": "DENY",
-            "Referrer-Policy": "no-referrer",
-        },
-    )
+
+@app.get("/merchant-portal", response_class=HTMLResponse)
+def merchant_portal() -> HTMLResponse:
+    vault_origin = os.getenv("VAULT_PUBLIC_ORIGIN", "https://localhost:8443").rstrip("/")
+    _, js_sri = _asset_with_sri("merchant-portal.js")
+    _, css_sri = _asset_with_sri("checkout.css")
+
+    html = f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Payment Simulator — Portal Comercio</title>
+  <link rel="stylesheet" href="/static/checkout.css" integrity="{css_sri}" crossorigin="anonymous" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">PS</div>
+        <div>
+          <div class="brand-title">Payment Simulator · Portal Comercio</div>
+          <div class="brand-sub">Ventas, tokens de referencia y estado de abonos</div>
+        </div>
+      </div>
+      <div class="nav-links">
+        <a class="nav-link" href="/">Checkout Cliente</a>
+        <a class="nav-link active" href="/merchant-portal">Portal Comercio</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="kpi-strip">
+      <div class="kpi-box"><div class="kpi-k">Ventas registradas</div><div id="kpi-sales" class="kpi-v">0</div></div>
+      <div class="kpi-box"><div class="kpi-k">Aprobadas</div><div id="kpi-approved" class="kpi-v">0</div></div>
+      <div class="kpi-box"><div class="kpi-k">Estado de conciliación</div><div id="kpi-settled" class="kpi-v">Al día</div></div>
+    </section>
+
+    <section class="card">
+      <h2>Historial de ventas y conciliación</h2>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Fecha</th>
+              <th>N° de Orden</th>
+              <th>Estado</th>
+              <th>Token de referencia</th>
+              <th>Tarjeta</th>
+              <th>Monto</th>
+              <th>Conciliación / Abono</th>
+            </tr>
+          </thead>
+          <tbody id="orders-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/merchant-portal.js" integrity="{js_sri}" crossorigin="anonymous"></script>
+</body>
+</html>"""
+    return HTMLResponse(content=html, headers=_security_headers(vault_origin))

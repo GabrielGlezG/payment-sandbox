@@ -284,11 +284,11 @@ def create_app(config: Optional[VaultConfig] = None) -> FastAPI:
     return app
 
 
-def _load_card_form_js() -> tuple[bytes, str]:
-    js_path = Path(__file__).resolve().parent / "static" / "card-form.js"
-    js_bytes = js_path.read_bytes()
-    sri = "sha384-" + base64.b64encode(hashlib.sha384(js_bytes).digest()).decode("ascii")
-    return js_bytes, sri
+def _load_static_sri(filename: str) -> tuple[bytes, str]:
+    asset_path = Path(__file__).resolve().parent / "static" / filename
+    raw = asset_path.read_bytes()
+    sri = "sha384-" + base64.b64encode(hashlib.sha384(raw).digest()).decode("ascii")
+    return raw, sri
 
 
 def create_public_app(config: Optional[VaultConfig] = None) -> FastAPI:
@@ -299,7 +299,8 @@ def create_public_app(config: Optional[VaultConfig] = None) -> FastAPI:
 
     parent_origin = os.getenv("EMBED_PARENT_ORIGIN", "https://localhost:8445").strip()
     csp_report_url = os.getenv("CSP_REPORT_URL", "http://localhost:8004/csp-reports").strip()
-    js_bytes, js_sri = _load_card_form_js()
+    js_bytes, js_sri = _load_static_sri("card-form.js")
+    css_bytes, css_sri = _load_static_sri("card-form.css")
 
     pub = FastAPI(title="token-vault-hsm-public", version="1.0.0")
     pub.state.config = cfg
@@ -330,49 +331,52 @@ def create_public_app(config: Optional[VaultConfig] = None) -> FastAPI:
             },
         )
 
+    @pub.get("/embed/card-form.css")
+    def embed_card_form_css() -> Response:
+        return Response(
+            content=css_bytes,
+            media_type="text/css",
+            headers={
+                "Cache-Control": "public, max-age=300",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @pub.get("/embed/card-form", response_class=HTMLResponse)
     def embed_card_form() -> HTMLResponse:
         html = f"""<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <title>Captura Segura de Tarjeta</title>
-  <style>
-    body {{ font-family: system-ui, sans-serif; margin: 0; padding: 12px; background: #0f172a; color: #f8fafc; }}
-    label {{ display: block; font-size: 12px; margin-top: 8px; color: #cbd5e1; }}
-    input {{ width: 100%; box-sizing: border-box; padding: 8px; margin-top: 4px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; }}
-    .row {{ display: flex; gap: 8px; }}
-    .row > div {{ flex: 1; }}
-    button {{ margin-top: 12px; width: 100%; padding: 10px; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }}
-    #status {{ margin-top: 8px; font-size: 12px; color: #93c5fd; }}
-  </style>
+  <title>Pago seguro</title>
+  <link rel="stylesheet" href="/embed/card-form.css" integrity="{css_sri}" crossorigin="anonymous" />
 </head>
 <body data-parent-origin="{parent_origin}">
+  <div class="head-row">
+    <span id="card-brand" class="brand-pill">TARJETA</span>
+    <span class="seal">Pago seguro</span>
+  </div>
   <form id="card-form" autocomplete="off">
-    <label for="pan">Número de tarjeta (PAN)</label>
-    <input id="pan" name="pan" inputmode="numeric" maxlength="19" placeholder="4111 1111 1111 1111" required />
+    <label for="pan">Número de tarjeta</label>
+    <input id="pan" name="pan" inputmode="numeric" maxlength="23" placeholder="4444 4444 4444 4444" required />
     <div class="row">
       <div>
-        <label for="exp_month">Mes</label>
-        <input id="exp_month" name="exp_month" maxlength="2" placeholder="12" required />
+        <label for="expiry">Vencimiento (MM/AA)</label>
+        <input id="expiry" name="expiry" inputmode="numeric" maxlength="5" placeholder="12/30" required />
       </div>
       <div>
-        <label for="exp_year">Año</label>
-        <input id="exp_year" name="exp_year" maxlength="4" placeholder="2030" required />
-      </div>
-      <div>
-        <label for="cvv">CVV</label>
-        <input id="cvv" name="cvv" type="password" maxlength="4" placeholder="123" required />
+        <label for="cvv">Código de seguridad</label>
+        <input id="cvv" name="cvv" type="password" inputmode="numeric" maxlength="4" placeholder="•••" required />
       </div>
     </div>
-    <button type="submit">Tokenizar tarjeta (TLS aislado)</button>
+    <button type="submit">Confirmar tarjeta</button>
     <div id="status" role="status"></div>
   </form>
   <script src="/embed/card-form.js" integrity="{js_sri}" crossorigin="anonymous"></script>
 </body>
 </html>"""
         csp = (
-            f"default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; "
+            f"default-src 'self'; script-src 'self'; style-src 'self'; "
             f"connect-src 'self'; frame-ancestors {parent_origin}; "
             f"report-to csp; report-uri {csp_report_url}"
         )

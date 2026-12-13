@@ -27,9 +27,9 @@
   };
 
   var SWITCH_ROWS = [
-    { stan: "100001", rrn: "261000018684", uetr: "c6123043-2c31-41c4-9611-252c34e16f45", mti: "0200 / 0420", pg: "REVERSED", de39: "91" },
-    { stan: "100002", rrn: "261000023233", uetr: "fe9661e9-a666-479e-b0d3-33ca184ea160", mti: "0200 / 0210", pg: "AUTHORIZED", de39: "00" },
-    { stan: "900101", rrn: "634712900101", uetr: "—", mti: "0200 / 0210", pg: "ERROR", de39: "63" }
+    { stan: "100001", rrn: "261000018684", uetr: "c6123043-2c31-41c4-9611-252c34e16f45", mti: "0200 / 0420", ttype: "multi_use (Card on File)", pg: "REVERSED", de39: "91" },
+    { stan: "100002", rrn: "261000023233", uetr: "fe9661e9-a666-479e-b0d3-33ca184ea160", mti: "0200 / 0210", ttype: "single_use", pg: "AUTHORIZED", de39: "00" },
+    { stan: "900101", rrn: "634712900101", uetr: "—", mti: "0200 / 0210", ttype: "single_use", pg: "ERROR", de39: "63" }
   ];
 
   var DE_FIELDS = [
@@ -66,6 +66,7 @@
         { text: r.rrn, cls: "mono" },
         { text: r.uetr, cls: "mono" },
         { text: r.mti, cls: "mono" },
+        { text: r.ttype || "single_use", cls: "mono" },
         { text: r.pg, cls: r.pg === "AUTHORIZED" ? "sev-INFO" : r.pg === "REVERSED" ? "sev-HIGH" : "sev-CRITICAL" },
         { text: DE39_GLOSSARY[r.de39] || r.de39, cls: "mono" }
       ];

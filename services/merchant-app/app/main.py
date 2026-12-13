@@ -13,7 +13,13 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 
 from .db import OrderDatabase
-from .models import CheckoutRequest, OrderRecord, contains_prohibited_chd
+from .models import (
+    CheckoutRequest,
+    OrderRecord,
+    SavedPaymentMethodIn,
+    SavedPaymentMethodRecord,
+    contains_prohibited_chd,
+)
 
 logger = logging.getLogger("merchant-app")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -147,6 +153,50 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "merchant-app"}
 
 
+@app.post("/customers/{customer_id}/payment-methods", response_model=SavedPaymentMethodRecord, status_code=201)
+async def save_customer_payment_method(customer_id: str, request: Request) -> SavedPaymentMethodRecord:
+    """Save non-sensitive card-on-file metadata (token_id + brand + last4 + expiry)."""
+    raw_body = await request.json()
+    violation = contains_prohibited_chd(raw_body)
+    if violation:
+        _emit_siem_event(
+            event_type="pci_boundary_violation",
+            severity="CRITICAL",
+            message=f"Rechazo en merchant-app al guardar tarjeta por datos prohibidos ({violation}).",
+            payload={"reason": violation, "customer_id": customer_id},
+        )
+        raise HTTPException(
+            status_code=400,
+            detail=f"PCI Out-of-Scope violation: prohibited cardholder data ({violation}).",
+        )
+    data = SavedPaymentMethodIn(**raw_body)
+    record = SavedPaymentMethodRecord(
+        customer_id=customer_id,
+        token_id=data.token_id,
+        brand=data.brand.upper(),
+        last4=data.last4,
+        exp_month=data.exp_month,
+        exp_year=data.exp_year,
+        created_at_utc=datetime.now(timezone.utc).isoformat(),
+    )
+    return get_db().save_payment_method(record)
+
+
+@app.get("/customers/{customer_id}/payment-methods", response_model=list[SavedPaymentMethodRecord])
+def list_customer_payment_methods(customer_id: str) -> list[SavedPaymentMethodRecord]:
+    """List saved payment methods for the specified customer_id."""
+    return get_db().list_payment_methods(customer_id)
+
+
+@app.delete("/customers/{customer_id}/payment-methods/{token_id}")
+def delete_customer_payment_method(customer_id: str, token_id: str) -> dict[str, object]:
+    """Delete a saved payment method verifying ownership by customer_id."""
+    deleted = get_db().delete_payment_method(customer_id, token_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Saved payment method not found")
+    return {"status": "deleted", "customer_id": customer_id, "token_id": token_id}
+
+
 @app.post("/checkout", response_model=OrderRecord, status_code=201)
 async def checkout(request: Request) -> OrderRecord:
     """Process a token-only checkout without ever receiving, storing or logging PAN/CVV/PIN."""
@@ -165,6 +215,36 @@ async def checkout(request: Request) -> OrderRecord:
         )
 
     req = CheckoutRequest(**raw_body)
+    db = get_db()
+
+    # Mitigate abuse of high-value multi_use tokens across customers
+    existing_owners = db.get_token_owners(req.token)
+    if existing_owners and (not req.customer_id or req.customer_id not in existing_owners):
+        _emit_siem_event(
+            event_type="token_ownership_violation",
+            severity="CRITICAL",
+            message=f"Intento de uso de token guardado perteneciente a otro cliente (caller={req.customer_id}).",
+            payload={"token_last4": req.last4, "caller_customer_id": req.customer_id},
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Saved payment method does not belong to this customer.",
+        )
+
+    effective_token_type = "multi_use" if (req.save_card or req.token_type == "multi_use" or existing_owners) else "single_use"
+    if req.save_card and req.customer_id:
+        db.save_payment_method(
+            SavedPaymentMethodRecord(
+                customer_id=req.customer_id,
+                token_id=req.token,
+                brand=req.brand.upper(),
+                last4=req.last4,
+                exp_month=req.exp_month,
+                exp_year=req.exp_year,
+                created_at_utc=datetime.now(timezone.utc).isoformat(),
+            )
+        )
+
     order_id = f"ord_{uuid.uuid4().hex[:12]}"
     uetr = str(uuid.uuid4())
     created_at_utc = datetime.now(timezone.utc).isoformat()
@@ -182,14 +262,17 @@ async def checkout(request: Request) -> OrderRecord:
         currency=req.currency.upper(),
         uetr=uetr,
         status=status,
+        customer_id=req.customer_id,
+        token_type=effective_token_type,
         created_at_utc=created_at_utc,
     )
-    get_db().save_order(order)
+    db.save_order(order)
 
     logger.info(
-        "Orden procesada order_id=%s token=%s last4=%s status=%s uetr=%s",
+        "Orden procesada order_id=%s token=%s token_type=%s last4=%s status=%s uetr=%s",
         order.order_id,
         order.token,
+        order.token_type,
         order.last4,
         order.status,
         order.uetr,
@@ -197,8 +280,14 @@ async def checkout(request: Request) -> OrderRecord:
     _emit_siem_event(
         event_type="order_checkout",
         severity="INFO" if status == "APPROVED" else "WARNING",
-        message=f"Orden {order.order_id} en estado {order.status}",
-        payload={"order_id": order.order_id, "last4": order.last4, "status": order.status},
+        message=f"Orden {order.order_id} ({order.token_type}) en estado {order.status}",
+        payload={
+            "order_id": order.order_id,
+            "last4": order.last4,
+            "status": order.status,
+            "token_type": order.token_type,
+            "customer_id": order.customer_id,
+        },
         correlation_id=order.uetr,
     )
     return order

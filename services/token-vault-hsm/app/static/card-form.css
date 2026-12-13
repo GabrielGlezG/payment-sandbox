@@ -77,6 +77,21 @@ input.valid { border-color: var(--emerald); }
 .row { display: flex; gap: 10px; }
 .row > div { flex: 1; }
 
+.save-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #334155;
+  cursor: pointer;
+}
+.save-row input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+}
+
 button {
   margin-top: 12px;
   width: 100%;

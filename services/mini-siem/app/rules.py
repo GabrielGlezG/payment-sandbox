@@ -21,6 +21,7 @@ CONTROL_FAILURE_EVENTS = {
     "tls_failure",
     "detokenize_unauthorized",
     "pci_boundary_violation",
+    "token_ownership_violation",
 }
 
 LOG_REVIEW_ANOMALY_EVENTS = {

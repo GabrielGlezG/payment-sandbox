@@ -90,6 +90,11 @@
     var expMonth = expDigits.slice(0, 2);
     var expYear = "20" + expDigits.slice(2, 4);
     var cvv = digitsOnly(cvvInput.value);
+    var saveCardEl = document.getElementById("save_card");
+    var saveCard = Boolean(saveCardEl && saveCardEl.checked);
+    var params = new URLSearchParams(window.location.search);
+    var customerId = (params.get("customer_id") || "").trim() || null;
+    var brand = detectBrand(pan);
 
     statusEl.className = "";
     statusEl.textContent = "Validando tarjeta de forma segura...";
@@ -102,7 +107,11 @@
           pan: pan,
           exp_month: expMonth,
           exp_year: expYear,
-          cvv: cvv
+          cvv: cvv,
+          save_card: saveCard && Boolean(customerId),
+          token_type: saveCard && customerId ? "multi_use" : "single_use",
+          customer_id: customerId,
+          brand: brand
         })
       });
 
@@ -114,12 +123,11 @@
 
       var data = await resp.json();
       var masked = "•••• •••• •••• " + data.last4;
-      var brand = detectBrand(pan);
       panInput.value = "";
       cvvInput.value = "";
       panInput.classList.remove("valid", "invalid");
       statusEl.className = "ok";
-      statusEl.textContent = "Tarjeta lista: " + brand + " " + masked;
+      statusEl.textContent = "Tarjeta lista: " + (data.brand || brand) + " " + masked;
 
       var targetOrigin = document.body.dataset.parentOrigin || "*";
       if (window.parent && window.parent !== window) {
@@ -127,10 +135,13 @@
           {
             type: "VAULT_TOKEN_CREATED",
             token: data.token,
+            token_type: data.token_type || "single_use",
+            customer_id: data.customer_id || customerId,
             last4: data.last4,
-            brand: brand,
+            brand: data.brand || brand,
             exp_month: data.exp_month,
-            exp_year: data.exp_year
+            exp_year: data.exp_year,
+            save_card: saveCard
           },
           targetOrigin
         );

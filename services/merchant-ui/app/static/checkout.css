@@ -129,8 +129,31 @@ input[type="text"]:focus, input[type="email"]:focus {
   outline: none; border-color: var(--cobalt); box-shadow: 0 0 0 3px rgba(29, 78, 216, 0.12);
 }
 
+.saved-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.saved-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: #fff; cursor: pointer;
+}
+.saved-item.selected { border-color: var(--cobalt); background: #eff6ff; }
+.saved-left { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.btn-del {
+  border: 1px solid #fecaca; background: var(--red-bg); color: var(--red);
+  border-radius: 6px; padding: 4px 8px; font-size: 11px; font-weight: 600; cursor: pointer;
+}
+.mode-tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.mode-btn {
+  flex: 1; padding: 8px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-alt); color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.mode-btn.active { border-color: var(--cobalt); background: #eff6ff; color: var(--cobalt); }
+.hidden { display: none; }
+select {
+  width: 100%; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px;
+  font-size: 14px; background: #fff; color: var(--text);
+}
+
 .iframe-wrap { border: 1px solid #cbd5e1; border-radius: 10px; overflow: hidden; background: #fff; }
-iframe { width: 100%; height: 248px; border: none; display: block; }
+iframe { width: 100%; height: 282px; border: none; display: block; }
 
 .card-ready {
   margin-top: 12px; padding: 9px 12px; border-radius: 8px;

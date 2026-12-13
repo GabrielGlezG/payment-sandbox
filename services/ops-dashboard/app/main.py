@@ -350,7 +350,7 @@ async def dashboard(ops_session: Optional[str] = Cookie(default=None)) -> Respon
         <div class="panel-head"><h2>Transacciones del Switch (PostgreSQL ACID)</h2></div>
         <div class="tbl-wrap">
           <table>
-            <thead><tr><th>STAN (DE 11)</th><th>RRN (DE 37)</th><th>UETR</th><th>MTI</th><th>Estado Ledger</th><th>DE 39 (Glosa)</th></tr></thead>
+            <thead><tr><th>STAN (DE 11)</th><th>RRN (DE 37)</th><th>UETR</th><th>MTI</th><th>Tipo Token</th><th>Estado Ledger</th><th>DE 39 (Glosa)</th></tr></thead>
             <tbody id="switch-tbody"></tbody>
           </table>
         </div>

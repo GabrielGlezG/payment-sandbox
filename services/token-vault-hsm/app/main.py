@@ -37,10 +37,17 @@ class TokenizeRequest(BaseModel):
     exp_month: Optional[str] = Field(default=None, max_length=2)
     exp_year: Optional[str] = Field(default=None, max_length=4)
     cvv: Optional[str] = Field(default=None, max_length=4)
+    save_card: bool = False
+    token_type: Optional[Literal["single_use", "multi_use"]] = None
+    customer_id: Optional[str] = Field(default=None, max_length=64)
+    brand: Optional[str] = Field(default=None, max_length=24)
 
 
 class TokenizeResponse(BaseModel):
     token: str
+    token_type: str = "single_use"
+    customer_id: Optional[str] = None
+    brand: Optional[str] = None
     last4: str
     exp_month: Optional[str] = None
     exp_year: Optional[str] = None
@@ -155,12 +162,20 @@ def create_app(config: Optional[VaultConfig] = None) -> FastAPI:
 
     @app.post("/tokenize", response_model=TokenizeResponse)
     def tokenize(req: TokenizeRequest) -> TokenizeResponse:
-        # CVV is intentionally discarded and never stored or logged.
+        # CVV is intentionally discarded in volatile memory and never stored or logged (Req. 3.3.1.2).
+        effective_type = "multi_use" if (req.save_card or req.token_type == "multi_use") else "single_use"
         try:
-            result = vault.tokenize(pan=req.pan, exp_month=req.exp_month, exp_year=req.exp_year)
+            result = vault.tokenize(
+                pan=req.pan,
+                exp_month=req.exp_month,
+                exp_year=req.exp_year,
+                token_type=effective_type,
+                customer_id=req.customer_id,
+                brand=req.brand,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        logger.info("Tokenized card ending in %s -> %s", result["last4"], result["token"])
+        logger.info("Tokenized card ending in %s type=%s -> %s", result["last4"], result["token_type"], result["token"])
         return TokenizeResponse(**result)
 
     @app.post("/detokenize", response_model=DetokenizeResponse)
@@ -313,11 +328,20 @@ def create_public_app(config: Optional[VaultConfig] = None) -> FastAPI:
 
     @pub.post("/tokenize", response_model=TokenizeResponse)
     def tokenize(req: TokenizeRequest) -> TokenizeResponse:
+        # CVV is intentionally discarded in volatile memory and never stored or logged (Req. 3.3.1.2).
+        effective_type = "multi_use" if (req.save_card or req.token_type == "multi_use") else "single_use"
         try:
-            result = vault.tokenize(pan=req.pan, exp_month=req.exp_month, exp_year=req.exp_year)
+            result = vault.tokenize(
+                pan=req.pan,
+                exp_month=req.exp_month,
+                exp_year=req.exp_year,
+                token_type=effective_type,
+                customer_id=req.customer_id,
+                brand=req.brand,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        logger.info("Tokenized card ending in %s -> %s", result["last4"], result["token"])
+        logger.info("Tokenized card ending in %s type=%s -> %s", result["last4"], result["token_type"], result["token"])
         return TokenizeResponse(**result)
 
     @pub.get("/embed/card-form.js")
@@ -369,6 +393,10 @@ def create_public_app(config: Optional[VaultConfig] = None) -> FastAPI:
         <input id="cvv" name="cvv" type="password" inputmode="numeric" maxlength="4" placeholder="•••" required />
       </div>
     </div>
+    <label class="save-row" for="save_card">
+      <input id="save_card" name="save_card" type="checkbox" />
+      <span>Guardar tarjeta para futuras compras</span>
+    </label>
     <button type="submit">Confirmar tarjeta</button>
     <div id="status" role="status"></div>
   </form>

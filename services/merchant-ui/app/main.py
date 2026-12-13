@@ -108,6 +108,13 @@ def checkout_page() -> HTMLResponse:
         <h2>Dirección de facturación y pago</h2>
         <div class="form-grid">
           <div class="field-full">
+            <label for="customer-select">Cuenta de cliente</label>
+            <select id="customer-select">
+              <option value="cust_camila">Camila Soto</option>
+              <option value="cust_mateo">Mateo Rojas</option>
+            </select>
+          </div>
+          <div class="field-full">
             <label for="payer-name">Nombre completo</label>
             <input id="payer-name" type="text" value="Camila Soto" placeholder="Nombre del titular" />
           </div>
@@ -121,10 +128,19 @@ def checkout_page() -> HTMLResponse:
           </div>
         </div>
 
-        <div class="iframe-wrap">
+        <div class="mode-tabs">
+          <button id="mode-saved" class="mode-btn" type="button">Usar tarjeta guardada</button>
+          <button id="mode-new" class="mode-btn active" type="button">Ingresar nueva tarjeta</button>
+        </div>
+
+        <div id="saved-section" class="hidden">
+          <div id="saved-list" class="saved-list"></div>
+        </div>
+
+        <div id="new-card-section" class="iframe-wrap">
           <iframe
             id="vault-iframe"
-            src="{vault_origin}/embed/card-form"
+            src="{vault_origin}/embed/card-form?customer_id=cust_camila"
             sandbox="allow-scripts allow-same-origin allow-forms"
             title="Formulario de tarjeta protegido"
           ></iframe>

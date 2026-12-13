@@ -204,4 +204,45 @@ def evaluate_event(
             )
         )
 
+    # Req. 11.6.1 / 6.4.3: CSP & unauthorized script/tampering detection
+    if lower_type in {"csp_violation", "sri_integrity_failure"}:
+        alerts.append(
+            AlertRecord(
+                alert_id=f"alrt_{uuid.uuid4().hex[:16]}",
+                rule_id="PCI-DSS-11.6.1",
+                severity="CRITICAL",
+                title="Violación CSP / Integridad de scripts de pago (Req. 6.4.3 / 11.6.1)",
+                description=(
+                    f"El navegador reportó una violación CSP o de script no autorizado en '{raw_event.source_service}'."
+                ),
+                source_service=raw_event.source_service,
+                event_id=stored_event.event_id,
+                created_at_utc=now_utc,
+                evidence={
+                    "event_type": raw_event.event_type,
+                    "message": raw_event.message[:300],
+                },
+            )
+        )
+
+    # Req. 6.4.2: WAF blocked attack / ModSecurity CRS alert
+    if lower_type in {"waf_block", "waf_alert"}:
+        alerts.append(
+            AlertRecord(
+                alert_id=f"alrt_{uuid.uuid4().hex[:16]}",
+                rule_id="PCI-DSS-6.4.2",
+                severity="HIGH",
+                title="Ataque web bloqueado por WAF ModSecurity CRS (Req. 6.4.2)",
+                description=(
+                    f"El WAF bloqueó o detectó una solicitud maliciosa: {raw_event.message[:200]}"
+                ),
+                source_service=raw_event.source_service,
+                event_id=stored_event.event_id,
+                created_at_utc=now_utc,
+                evidence={
+                    "event_type": raw_event.event_type,
+                },
+            )
+        )
+
     return alerts

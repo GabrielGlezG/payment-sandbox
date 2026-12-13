@@ -1,0 +1,25 @@
+server {
+    listen 8443 ssl;
+    server_name localhost waf;
+
+    ssl_certificate     /certs/waf.crt;
+    ssl_certificate_key /certs/waf.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    add_header X-WAF-Protected "ModSecurity-CRS" always;
+    add_header X-Content-Type-Options "nosniff" always;
+
+    location /api/ {
+        proxy_pass http://merchant-app:8000/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    location / {
+        proxy_pass http://merchant-ui:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}

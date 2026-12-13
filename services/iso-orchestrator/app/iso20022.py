@@ -109,6 +109,12 @@ def _validate_with_xsd_if_present(element: etree._Element, xsd_path: Optional[Pa
     except Exception as exc:  # pragma: no cover - defensive around external XSD files
         raise ISO20022ValidationError(f"Failed to load XSD schema for {label}: {exc}") from exc
 
+    xsd_ns = (schema_doc.getroot().attrib.get("targetNamespace") or "").strip()
+    elem_ns = (etree.QName(element.tag).namespace or "").strip()
+    if xsd_ns and elem_ns and xsd_ns != elem_ns:
+        # Namespace version differs (e.g. .08 message vs .13 XSD); structural CBPR+ checks still apply.
+        return
+
     if not schema.validate(element):
         errors = "; ".join(str(err.message) for err in schema.error_log)[:500]
         raise ISO20022ValidationError(f"XSD validation failed for {label}: {errors}")

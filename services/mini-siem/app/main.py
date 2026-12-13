@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import PlainTextResponse
 
 from .models import (
@@ -40,6 +40,60 @@ def ingest_event(event: EventIn) -> EventIngestResponse:
     """Ingest an immutable UTC event and evaluate PCI DSS rules."""
     storage = get_storage()
     stored, alerts = storage.ingest_event(event)
+    return EventIngestResponse(event=stored, alerts_triggered=alerts)
+
+
+@app.post("/csp-reports", status_code=201)
+async def ingest_csp_report(request: Request) -> dict[str, object]:
+    """Ingest browser CSP report-to / report-uri payloads (PCI Req. 6.4.3 & 11.6.1)."""
+    raw_body = await request.json()
+    reports = raw_body if isinstance(raw_body, list) else [raw_body]
+    storage = get_storage()
+    triggered: list[dict[str, object]] = []
+    for item in reports:
+        if not isinstance(item, dict):
+            continue
+        body = item.get("body") or item.get("csp-report") or item
+        blocked = (
+            body.get("blockedURL")
+            or body.get("blocked-uri")
+            or "unknown"
+        )
+        directive = (
+            body.get("effectiveDirective")
+            or body.get("violated-directive")
+            or "unknown"
+        )
+        ev = EventIn(
+            source_service="merchant-ui",
+            event_type="csp_violation",
+            severity="CRITICAL",
+            message=f"CSP violation directive={directive} blocked={blocked}",
+            payload=item if isinstance(item, dict) else {"raw": str(item)},
+        )
+        _, alerts = storage.ingest_event(ev)
+        triggered.extend(a.model_dump() for a in alerts)
+    return {"status": "accepted", "alerts_triggered": triggered}
+
+
+@app.post("/waf-logs", response_model=EventIngestResponse, status_code=201)
+async def ingest_waf_log(request: Request) -> EventIngestResponse:
+    """Ingest ModSecurity CRS WAF JSON audit events (PCI Req. 6.4.2)."""
+    data = await request.json()
+    msg = (
+        data.get("message")
+        or (data.get("transaction", {}).get("messages", [{}])[0].get("message") if isinstance(data.get("transaction"), dict) else None)
+        or "WAF ModSecurity rule triggered"
+    )
+    ev = EventIn(
+        source_service="waf",
+        event_type="waf_block",
+        severity="HIGH",
+        message=str(msg)[:400],
+        payload=data if isinstance(data, dict) else {"raw": str(data)},
+    )
+    storage = get_storage()
+    stored, alerts = storage.ingest_event(ev)
     return EventIngestResponse(event=stored, alerts_triggered=alerts)
 
 
@@ -86,7 +140,7 @@ def _build_anci_report() -> AnciEarlyWarningReport:
     critical_alerts = [
         a
         for a in all_alerts
-        if a.severity == "CRITICAL" or a.rule_id in {"PCI-DSS-10.7.2", "PCI-DSS-12.10.7"}
+        if a.severity == "CRITICAL" or a.rule_id in {"PCI-DSS-10.7.2", "PCI-DSS-12.10.7", "PCI-DSS-11.6.1"}
     ]
 
     now = datetime.now(timezone.utc)

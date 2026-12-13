@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import logging
+import ssl
 import struct
 from typing import Any, Optional
 
@@ -34,10 +35,10 @@ class TokenVaultClient:
         self.base_url = settings.token_vault_url.rstrip("/")
         self.service_token = settings.token_vault_service_token
         self.service_name = settings.service_name
-        if settings.token_vault_ca_bundle:
-            self.verify: bool | str = settings.token_vault_ca_bundle
-        else:
-            self.verify = settings.token_vault_verify_tls
+        ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=settings.token_vault_ca_bundle)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.load_cert_chain(certfile=settings.client_cert_file, keyfile=settings.client_key_file)
+        self.verify: ssl.SSLContext = ctx
 
     def _headers(self) -> dict[str, str]:
         headers = {"X-Service-Name": self.service_name}
@@ -100,13 +101,19 @@ class IssuerTcpClient:
         self.host = settings.issuer_host
         self.port = settings.issuer_port
         self.default_timeout = settings.issuer_timeout_seconds
+        self.ssl_ctx: Optional[ssl.SSLContext] = None
+        if settings.issuer_tls_enabled:
+            ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=settings.token_vault_ca_bundle)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+            ctx.load_cert_chain(certfile=settings.client_cert_file, keyfile=settings.client_key_file)
+            self.ssl_ctx = ctx
 
     async def send_frame(self, iso_frame: bytes, timeout: Optional[float] = None) -> bytes:
-        """Send 2-byte length-prefixed ISO 8583 frame and await response within timeout."""
+        """Send 2-byte length-prefixed ISO 8583 frame over mTLS socket and await response within timeout."""
         effective_timeout = timeout if timeout is not None else self.default_timeout
 
         async def _exchange() -> bytes:
-            reader, writer = await asyncio.open_connection(self.host, self.port)
+            reader, writer = await asyncio.open_connection(self.host, self.port, ssl=self.ssl_ctx)
             try:
                 framed = struct.pack("!H", len(iso_frame)) + iso_frame
                 writer.write(framed)

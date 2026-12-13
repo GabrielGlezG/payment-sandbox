@@ -24,21 +24,24 @@ class Settings(BaseModel):
     host: str = os.getenv("ISO_ORCHESTRATOR_HOST", "0.0.0.0")
     port: int = int(os.getenv("ISO_ORCHESTRATOR_PORT", "8002"))
 
-    token_vault_url: str = os.getenv("TOKEN_VAULT_URL", "https://token-vault-hsm:8443")
+    token_vault_url: str = os.getenv("TOKEN_VAULT_URL", "https://token-vault-hsm:8444")
     token_vault_service_token: str = os.getenv(
         "TOKEN_VAULT_SERVICE_TOKEN",
         os.getenv("ISO_ORCHESTRATOR_SERVICE_TOKEN", os.getenv("ORCHESTRATOR_SERVICE_TOKEN", "")),
     )
-    token_vault_verify_tls: bool = os.getenv("TOKEN_VAULT_VERIFY_TLS", "false").lower() in {
+    token_vault_ca_bundle: str = os.getenv("TOKEN_VAULT_CA_BUNDLE", "/certs/ca.crt")
+    client_cert_file: str = os.getenv("CLIENT_CERT_FILE", "/certs/iso-orchestrator.crt")
+    client_key_file: str = os.getenv("CLIENT_KEY_FILE", "/certs/iso-orchestrator.key")
+
+    issuer_host: str = os.getenv("ISSUER_HOST", os.getenv("ISSUER_TCP_HOST", "issuer-simulator"))
+    issuer_port: int = int(os.getenv("ISSUER_PORT", os.getenv("ISSUER_TCP_PORT", "8583")))
+    issuer_timeout_seconds: float = float(os.getenv("ISSUER_TIMEOUT_SECONDS", "3.0"))
+    issuer_tls_enabled: bool = os.getenv("ISSUER_TLS_ENABLED", "true").lower() in {
         "1",
         "true",
         "yes",
     }
-    token_vault_ca_bundle: str = os.getenv("TOKEN_VAULT_CA_BUNDLE", "")
-
-    issuer_host: str = os.getenv("ISSUER_HOST", "issuer-simulator")
-    issuer_port: int = int(os.getenv("ISSUER_PORT", "8583"))
-    issuer_timeout_seconds: float = float(os.getenv("ISSUER_TIMEOUT_SECONDS", "3.0"))
+    require_xsd: bool = os.getenv("REQUIRE_XSD", "true").lower() in {"1", "true", "yes"}
 
     mini_siem_url: str = os.getenv("MINI_SIEM_URL", "http://mini-siem:8004")
 

@@ -8,6 +8,7 @@ import os
 import sqlite3
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -22,6 +23,8 @@ class CardDataVault:
     def __init__(self, hsm: SimulatedHSM, token_hmac_key: bytes, db_path: str = ":memory:") -> None:
         self._hsm = hsm
         self._token_hmac_key = token_hmac_key
+        if db_path != ":memory:":
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._init_schema()

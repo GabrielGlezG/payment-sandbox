@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import logging
+import os
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Literal, Optional
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from app.config import VaultConfig
@@ -136,7 +141,7 @@ def _require_admin_mfa(config: VaultConfig, auth: AdminAuthRequest) -> None:
 
 def create_app(config: Optional[VaultConfig] = None) -> FastAPI:
     cfg = config or VaultConfig.from_env()
-    hsm = SimulatedHSM(cfg.kek_bytes)
+    hsm = SimulatedHSM(cfg.kek_bytes, db_path=cfg.vault_db_path)
     vault = CardDataVault(hsm=hsm, token_hmac_key=cfg.token_hmac_key, db_path=cfg.vault_db_path)
 
     app = FastAPI(title="token-vault-hsm", version="1.0.0")
@@ -279,4 +284,110 @@ def create_app(config: Optional[VaultConfig] = None) -> FastAPI:
     return app
 
 
+def _load_card_form_js() -> tuple[bytes, str]:
+    js_path = Path(__file__).resolve().parent / "static" / "card-form.js"
+    js_bytes = js_path.read_bytes()
+    sri = "sha384-" + base64.b64encode(hashlib.sha384(js_bytes).digest()).decode("ascii")
+    return js_bytes, sri
+
+
+def create_public_app(config: Optional[VaultConfig] = None) -> FastAPI:
+    """Public HTTPS app (:8443) exposing ONLY /health, isolated /embed/* iframe, and /tokenize."""
+    cfg = config or VaultConfig.from_env()
+    hsm = SimulatedHSM(cfg.kek_bytes, db_path=cfg.vault_db_path)
+    vault = CardDataVault(hsm=hsm, token_hmac_key=cfg.token_hmac_key, db_path=cfg.vault_db_path)
+
+    parent_origin = os.getenv("EMBED_PARENT_ORIGIN", "https://localhost:8445").strip()
+    csp_report_url = os.getenv("CSP_REPORT_URL", "http://localhost:8004/csp-reports").strip()
+    js_bytes, js_sri = _load_card_form_js()
+
+    pub = FastAPI(title="token-vault-hsm-public", version="1.0.0")
+    pub.state.config = cfg
+    pub.state.hsm = hsm
+    pub.state.vault = vault
+
+    @pub.get("/health")
+    def health() -> dict:
+        return {"status": "ok", "service": "token-vault-hsm", "listener": "public"}
+
+    @pub.post("/tokenize", response_model=TokenizeResponse)
+    def tokenize(req: TokenizeRequest) -> TokenizeResponse:
+        try:
+            result = vault.tokenize(pan=req.pan, exp_month=req.exp_month, exp_year=req.exp_year)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        logger.info("Tokenized card ending in %s -> %s", result["last4"], result["token"])
+        return TokenizeResponse(**result)
+
+    @pub.get("/embed/card-form.js")
+    def embed_card_form_js() -> Response:
+        return Response(
+            content=js_bytes,
+            media_type="application/javascript",
+            headers={
+                "Cache-Control": "public, max-age=300",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @pub.get("/embed/card-form", response_class=HTMLResponse)
+    def embed_card_form() -> HTMLResponse:
+        html = f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>Captura Segura de Tarjeta</title>
+  <style>
+    body {{ font-family: system-ui, sans-serif; margin: 0; padding: 12px; background: #0f172a; color: #f8fafc; }}
+    label {{ display: block; font-size: 12px; margin-top: 8px; color: #cbd5e1; }}
+    input {{ width: 100%; box-sizing: border-box; padding: 8px; margin-top: 4px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; }}
+    .row {{ display: flex; gap: 8px; }}
+    .row > div {{ flex: 1; }}
+    button {{ margin-top: 12px; width: 100%; padding: 10px; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }}
+    #status {{ margin-top: 8px; font-size: 12px; color: #93c5fd; }}
+  </style>
+</head>
+<body data-parent-origin="{parent_origin}">
+  <form id="card-form" autocomplete="off">
+    <label for="pan">Número de tarjeta (PAN)</label>
+    <input id="pan" name="pan" inputmode="numeric" maxlength="19" placeholder="4111 1111 1111 1111" required />
+    <div class="row">
+      <div>
+        <label for="exp_month">Mes</label>
+        <input id="exp_month" name="exp_month" maxlength="2" placeholder="12" required />
+      </div>
+      <div>
+        <label for="exp_year">Año</label>
+        <input id="exp_year" name="exp_year" maxlength="4" placeholder="2030" required />
+      </div>
+      <div>
+        <label for="cvv">CVV</label>
+        <input id="cvv" name="cvv" type="password" maxlength="4" placeholder="123" required />
+      </div>
+    </div>
+    <button type="submit">Tokenizar tarjeta (TLS aislado)</button>
+    <div id="status" role="status"></div>
+  </form>
+  <script src="/embed/card-form.js" integrity="{js_sri}" crossorigin="anonymous"></script>
+</body>
+</html>"""
+        csp = (
+            f"default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; "
+            f"connect-src 'self'; frame-ancestors {parent_origin}; "
+            f"report-to csp; report-uri {csp_report_url}"
+        )
+        return HTMLResponse(
+            content=html,
+            headers={
+                "Content-Security-Policy": csp,
+                "Reporting-Endpoints": f'csp="{csp_report_url}"',
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+            },
+        )
+
+    return pub
+
+
 app = create_app()
+public_app = create_public_app()

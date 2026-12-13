@@ -118,8 +118,8 @@ def build_pacs008_xml(req: CheckoutRequest, order_id: str, uetr: str) -> str:
 def _send_to_orchestrator(xml_payload: str) -> str:
     """Send token-only pacs.008 XML to iso-orchestrator over TLS and return order status."""
     orchestrator_url = os.getenv("ISO_ORCHESTRATOR_URL", "https://iso-orchestrator:8002").rstrip("/")
-    ca_bundle = os.getenv("TLS_CA_BUNDLE")
-    verify: bool | str = ca_bundle if ca_bundle else False
+    ca_bundle = os.getenv("TLS_CA_BUNDLE", "/certs/ca.crt")
+    verify: str = ca_bundle
 
     try:
         with httpx.Client(timeout=10.0, verify=verify) as client:

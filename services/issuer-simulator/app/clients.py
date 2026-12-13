@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import ssl
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
@@ -50,7 +51,10 @@ class HsmHttpMacClient:
     def __init__(self, settings: Settings) -> None:
         self._base_url = settings.hsm_base_url.rstrip("/")
         self._timeout = settings.http_timeout_seconds
-        self._verify: str | bool = settings.hsm_ca_cert if settings.hsm_ca_cert else settings.hsm_tls_verify
+        ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=settings.hsm_ca_cert)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.load_cert_chain(certfile=settings.hsm_client_cert, keyfile=settings.hsm_client_key)
+        self._ssl_ctx = ctx
         self._headers: dict[str, str] = {}
         if settings.hsm_service_token:
             self._headers["Authorization"] = f"Bearer {settings.hsm_service_token}"
@@ -58,7 +62,7 @@ class HsmHttpMacClient:
 
     async def sign(self, payload: bytes, mti: str) -> bytes:
         try:
-            async with httpx.AsyncClient(verify=self._verify, timeout=self._timeout) as client:
+            async with httpx.AsyncClient(verify=self._ssl_ctx, timeout=self._timeout) as client:
                 resp = await client.post(
                     f"{self._base_url}/hsm/mac/sign",
                     json={"payload_hex": payload.hex().upper(), "mti": mti},
@@ -76,7 +80,7 @@ class HsmHttpMacClient:
 
     async def verify(self, payload: bytes, mac: bytes, mti: str) -> bool:
         try:
-            async with httpx.AsyncClient(verify=self._verify, timeout=self._timeout) as client:
+            async with httpx.AsyncClient(verify=self._ssl_ctx, timeout=self._timeout) as client:
                 resp = await client.post(
                     f"{self._base_url}/hsm/mac/verify",
                     json={

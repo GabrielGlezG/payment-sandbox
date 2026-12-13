@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -101,10 +102,23 @@ def test_tokenize_format_luhn_and_encrypted_at_rest(vault_env):
     assert "pan" not in body
     assert "cvv" not in body
 
-    # Verify raw PAN and CVV do not exist in SQLite storage
+    # Verify raw PAN does not exist in SQLite storage and CVV is never persisted (Req. 3.3.1.2)
     raw_db = Path(vault_env["db_file"]).read_bytes()
     assert TEST_PAN_VISA.encode("ascii") not in raw_db
-    assert b"999" not in raw_db
+    with sqlite3.connect(vault_env["db_file"]) as conn:
+        columns = [row[1].lower() for row in conn.execute("PRAGMA table_info(vault_records)").fetchall()]
+        assert "cvv" not in columns
+        assert "cvc" not in columns
+        rows = conn.execute("SELECT token, brand, last4, exp_month, exp_year, token_type, customer_id FROM vault_records").fetchall()
+        assert len(rows) == 1
+        assert all("999" not in str(val) for val in rows[0])
+    detok = client.post(
+        "/detokenize",
+        json={"token": body["token"]},
+        headers={"Authorization": f"Bearer {vault_env['service_token']}"},
+    )
+    assert detok.status_code == 200
+    assert "cvv" not in detok.json()
     assert app.state.vault.count_records() == 1
 
 

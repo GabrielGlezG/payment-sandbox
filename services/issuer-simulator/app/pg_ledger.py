@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
+import uuid
 from typing import Any
 
 import asyncpg
@@ -47,6 +48,15 @@ class PostgresLedger:
         digest = hashlib.sha256(f"issuer-acct:{digits}".encode("ascii")).hexdigest()[:24]
         return f"tok_v1_{digest}", last4
 
+    @staticmethod
+    def _parse_uetr(uetr: str | None) -> uuid.UUID | None:
+        if not uetr:
+            return None
+        try:
+            return uuid.UUID(str(uetr).strip())
+        except ValueError:
+            return None
+
     async def authorize_0200(
         self,
         *,
@@ -56,10 +66,14 @@ class PostgresLedger:
         amount_minor: int,
         currency_code: str,
         mac_verified: bool,
+        uetr: str | None = None,
     ) -> tuple[str, str | None]:
-        """Execute ACID authorization hold with SELECT ... FOR UPDATE."""
+        """Execute ACID authorization hold with SELECT ... FOR UPDATE, handling early 0420 race safely."""
         pool = self._require_pool()
         ccy = CURRENCY_MAP.get(currency_code, currency_code[:3].upper() if currency_code else "USD")
+        uetr_uuid = self._parse_uetr(uetr)
+        s_stan = stan.ljust(6)[:6]
+        s_rrn = rrn.ljust(12)[:12]
         if pan_or_token.startswith("tok_v1_"):
             pan_token = pan_or_token
             last4 = "0000"
@@ -70,11 +84,17 @@ class PostgresLedger:
             async with conn.transaction():
                 existing = await conn.fetchrow(
                     "SELECT response_code, auth_code FROM transactions WHERE stan = $1 AND rrn = $2 AND mti = '0200'",
-                    stan.ljust(6)[:6],
-                    rrn.ljust(12)[:12],
+                    s_stan,
+                    s_rrn,
                 )
                 if existing:
                     return existing["response_code"], existing["auth_code"]
+
+                early_rev = await conn.fetchrow(
+                    "SELECT tx_id FROM transactions WHERE stan = $1 AND rrn = $2 AND mti = '0420' FOR UPDATE",
+                    s_stan,
+                    s_rrn,
+                )
 
                 acct = await conn.fetchrow(
                     "SELECT account_id, balance_minor, held_minor, status FROM accounts WHERE pan_token = $1 FOR UPDATE",
@@ -97,11 +117,12 @@ class PostgresLedger:
                 if acct["status"] != "ACTIVE" or available < amount_minor:
                     await conn.execute(
                         """
-                        INSERT INTO transactions (stan, rrn, mti, account_id, amount_minor, currency, auth_code, response_code, status, mac_verified)
-                        VALUES ($1, $2, '0200', $3, $4, $5, NULL, '51', 'DECLINED', $6)
+                        INSERT INTO transactions (stan, rrn, mti, uetr, account_id, amount_minor, currency, auth_code, response_code, status, mac_verified)
+                        VALUES ($1, $2, '0200', $3, $4, $5, $6, NULL, '51', 'DECLINED', $7)
                         """,
-                        stan.ljust(6)[:6],
-                        rrn.ljust(12)[:12],
+                        s_stan,
+                        s_rrn,
+                        uetr_uuid,
                         acct["account_id"],
                         max(amount_minor, 1),
                         ccy,
@@ -110,6 +131,49 @@ class PostgresLedger:
                     return "51", None
 
                 auth_code = f"{secrets.randbelow(900000) + 100000:06d}"
+
+                if early_rev is not None:
+                    # 0420 arrived before late 0200 finished: record both legs atomically with net hold = 0
+                    bal_after_hold = int(acct["balance_minor"]) - (int(acct["held_minor"]) + amount_minor)
+                    bal_after_rev = int(acct["balance_minor"]) - int(acct["held_minor"])
+                    tx_row = await conn.fetchrow(
+                        """
+                        INSERT INTO transactions (stan, rrn, mti, uetr, account_id, amount_minor, currency, auth_code, response_code, status, mac_verified)
+                        VALUES ($1, $2, '0200', $3, $4, $5, $6, $7, '00', 'REVERSED', $8)
+                        RETURNING tx_id
+                        """,
+                        s_stan,
+                        s_rrn,
+                        uetr_uuid,
+                        acct["account_id"],
+                        amount_minor,
+                        ccy,
+                        auth_code,
+                        mac_verified,
+                    )
+                    await conn.execute(
+                        "UPDATE transactions SET account_id = $1, original_tx_id = $2, uetr = COALESCE(uetr, $3) WHERE tx_id = $4",
+                        acct["account_id"],
+                        tx_row["tx_id"],
+                        uetr_uuid,
+                        early_rev["tx_id"],
+                    )
+                    await conn.execute(
+                        "INSERT INTO ledger_entries (tx_id, account_id, entry_type, amount_minor, balance_after) VALUES ($1, $2, 'DEBIT_HOLD', $3, $4)",
+                        tx_row["tx_id"],
+                        acct["account_id"],
+                        amount_minor,
+                        bal_after_hold,
+                    )
+                    await conn.execute(
+                        "INSERT INTO ledger_entries (tx_id, account_id, entry_type, amount_minor, balance_after) VALUES ($1, $2, 'CREDIT_REVERSAL', $3, $4)",
+                        early_rev["tx_id"],
+                        acct["account_id"],
+                        amount_minor,
+                        bal_after_rev,
+                    )
+                    return "00", auth_code
+
                 new_held = int(acct["held_minor"]) + amount_minor
                 balance_after = int(acct["balance_minor"]) - new_held
 
@@ -120,12 +184,13 @@ class PostgresLedger:
                 )
                 tx_row = await conn.fetchrow(
                     """
-                    INSERT INTO transactions (stan, rrn, mti, account_id, amount_minor, currency, auth_code, response_code, status, mac_verified)
-                    VALUES ($1, $2, '0200', $3, $4, $5, $6, '00', 'AUTHORIZED', $7)
+                    INSERT INTO transactions (stan, rrn, mti, uetr, account_id, amount_minor, currency, auth_code, response_code, status, mac_verified)
+                    VALUES ($1, $2, '0200', $3, $4, $5, $6, $7, '00', 'AUTHORIZED', $8)
                     RETURNING tx_id
                     """,
-                    stan.ljust(6)[:6],
-                    rrn.ljust(12)[:12],
+                    s_stan,
+                    s_rrn,
+                    uetr_uuid,
                     acct["account_id"],
                     amount_minor,
                     ccy,
@@ -152,10 +217,12 @@ class PostgresLedger:
         amount_minor: int,
         currency_code: str,
         mac_verified: bool,
+        uetr: str | None = None,
     ) -> str:
         """Execute idempotent ACID reversal releasing DEBIT_HOLD."""
         pool = self._require_pool()
         ccy = CURRENCY_MAP.get(currency_code, currency_code[:3].upper() if currency_code else "USD")
+        uetr_uuid = self._parse_uetr(uetr)
         s_stan = stan.ljust(6)[:6]
         s_rrn = rrn.ljust(12)[:12]
 
@@ -170,19 +237,20 @@ class PostgresLedger:
                     return "00"
 
                 orig = await conn.fetchrow(
-                    "SELECT tx_id, account_id, amount_minor, currency, status FROM transactions WHERE stan = $1 AND rrn = $2 AND mti = '0200' FOR UPDATE",
+                    "SELECT tx_id, uetr, account_id, amount_minor, currency, status FROM transactions WHERE stan = $1 AND rrn = $2 AND mti = '0200' FOR UPDATE",
                     s_stan,
                     s_rrn,
                 )
                 if orig is None:
-                    # Record orphan reversal safely without altering balances
+                    # Record orphan reversal safely; late 0200 will reconcile atomically
                     await conn.execute(
                         """
-                        INSERT INTO transactions (stan, rrn, mti, account_id, amount_minor, currency, auth_code, response_code, status, mac_verified)
-                        VALUES ($1, $2, '0420', NULL, $3, $4, NULL, '00', 'REVERSED', $5)
+                        INSERT INTO transactions (stan, rrn, mti, uetr, account_id, amount_minor, currency, auth_code, response_code, status, mac_verified)
+                        VALUES ($1, $2, '0420', $3, NULL, $4, $5, NULL, '00', 'REVERSED', $6)
                         """,
                         s_stan,
                         s_rrn,
+                        uetr_uuid,
                         max(amount_minor, 1),
                         ccy,
                         mac_verified,
@@ -191,12 +259,13 @@ class PostgresLedger:
 
                 rev_tx = await conn.fetchrow(
                     """
-                    INSERT INTO transactions (stan, rrn, mti, account_id, amount_minor, currency, auth_code, response_code, status, mac_verified, original_tx_id)
-                    VALUES ($1, $2, '0420', $3, $4, $5, NULL, '00', 'REVERSED', $6, $7)
+                    INSERT INTO transactions (stan, rrn, mti, uetr, account_id, amount_minor, currency, auth_code, response_code, status, mac_verified, original_tx_id)
+                    VALUES ($1, $2, '0420', $3, $4, $5, $6, NULL, '00', 'REVERSED', $7, $8)
                     RETURNING tx_id
                     """,
                     s_stan,
                     s_rrn,
+                    uetr_uuid or orig["uetr"],
                     orig["account_id"],
                     orig["amount_minor"],
                     orig["currency"],

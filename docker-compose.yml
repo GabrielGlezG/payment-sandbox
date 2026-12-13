@@ -52,6 +52,7 @@ services:
       MINI_SIEM_URL: http://mini-siem:8004
       VAULT_PUBLIC_PORT: "8443"
       VAULT_CDE_MTLS_PORT: "8444"
+      VAULT_CDE_BIND_HOST: "172.28.0.10"
     volumes:
       - vault_data:/data
       - ./certs/ca.crt:/certs/ca.crt:ro
@@ -60,9 +61,10 @@ services:
     depends_on:
       - mini-siem
     networks:
-      - out_of_scope_net
-      - cde_net
-      - siem_ingest_net
+      out_of_scope_net: {}
+      cde_net:
+        ipv4_address: 172.28.0.10
+      siem_ingest_net: {}
     restart: unless-stopped
 
   issuer-simulator:
@@ -86,6 +88,8 @@ services:
       - ./certs/ca.crt:/certs/ca.crt:ro
       - ./certs/issuer-simulator.crt:/certs/issuer-simulator.crt:ro
       - ./certs/issuer-simulator.key:/certs/issuer-simulator.key:ro
+    extra_hosts:
+      - "token-vault-hsm:172.28.0.10"
     depends_on:
       issuer-db:
         condition: service_healthy
@@ -122,6 +126,8 @@ services:
       - ./certs/iso-orchestrator.crt:/certs/iso-orchestrator.crt:ro
       - ./certs/iso-orchestrator.key:/certs/iso-orchestrator.key:ro
       - ./.agents/skills/iso20022-xsd-validator/resources:/app/resources:ro
+    extra_hosts:
+      - "token-vault-hsm:172.28.0.10"
     depends_on:
       - token-vault-hsm
       - issuer-simulator
@@ -214,6 +220,9 @@ networks:
   cde_net:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
   siem_ingest_net:
     driver: bridge
     internal: true

@@ -1,9 +1,43 @@
+# Entorno y secretos
 .env
+.env.*
+!.env.example
+
+# Certificados, llaves y PKI local (generar con scripts/generate_pki.sh)
 certs/
-__pycache__/
-*.pyc
-.pytest_cache/
+*.key
+*.pem
+*.crt
+*.csr
+*.srl
+*.p12
+*.pfx
+
+# Bases de datos, volúmenes locales y logs
+data/
+/data/
+pgdata/
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
+*.log
 *.jsonl
+
+# Artefactos de Python y testing
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+.coverage
+htmlcov/
+
+# Sistema operativo / editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -20,5 +20,6 @@ El script realiza dos verificaciones automáticas:
 ## Criterios de auditoría
 
 - **0 hallazgos Luhn** en `services/merchant-app`, logs de aplicación y bases de datos comerciales.
-- **`merchant-app` aislado** exclusivamente en la red `out_of_scope_net`.
+- **`merchant-app` y `merchant-ui` aislados** exclusivamente en la red `out_of_scope_net` (sin acceso a `cde_net` ni a `:8444` de la bóveda).
+- **WAF (`owasp/modsecurity-crs:nginx`):** mantener `ALLOWED_METHODS: "GET HEAD POST OPTIONS DELETE"` para permitir la eliminación de tarjetas guardadas (Card on File) sin relajar las reglas OWASP CRS contra SQLi/XSS ni el envío de logs vía `waf-shipper` hacia `mini-siem`.
 - Toda fuga detectada debe reportarse como incidente en `mini-siem`.
